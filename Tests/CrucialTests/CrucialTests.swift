@@ -1,63 +1,55 @@
 import CrucialCore
 import Foundation
-import Testing
+import XCTest
 
-@Suite("Vitality Engine Safety Rules")
-struct VitalityEngineTests {
-    @Test("Protects /System paths as vital")
-    func protectsSystemRoot() {
+final class VitalityEngineTests: XCTestCase {
+    func testProtectsSystemRoot() {
         let assessment = VitalityEngine.shared.assess(
             url: URL(filePath: "/System/Library/CoreServices/Finder.app"),
             size: 1_024,
             isDirectory: true
         )
-        #expect(assessment.level == .vital)
-        #expect(assessment.canBeRebuilt == false)
+        XCTAssertEqual(assessment.level, .vital)
+        XCTAssertFalse(assessment.canBeRebuilt)
     }
 
-    @Test("Protects .git metadata repositories")
-    func protectsGitRepo() {
+    func testProtectsGitRepo() {
         let assessment = VitalityEngine.shared.assess(
             url: URL(filePath: "/tmp/sample-project/.git"),
             size: 4_096,
             isDirectory: true
         )
-        #expect(assessment.level == .vital)
-        #expect(assessment.riskScore >= 90)
+        XCTAssertEqual(assessment.level, .vital)
+        XCTAssertGreaterThanOrEqual(assessment.riskScore, 90)
     }
 
-    @Test("Protects user source files inside Desktop")
-    func protectsDesktopSourceFile() {
+    func testProtectsDesktopSourceFile() {
         let desktopSwift = URL.homeDirectory
             .appending(path: "Desktop")
             .appending(path: "Prototype.swift")
         let assessment = VitalityEngine.shared.assess(url: desktopSwift, size: 512, isDirectory: false)
-        #expect(assessment.level == .vital)
+        XCTAssertEqual(assessment.level, .vital)
     }
 
-    @Test("Flags node_modules as safe developer artifact")
-    func classifiesNodeModulesSafe() {
+    func testClassifiesNodeModulesSafe() {
         let modulesURL = URL(filePath: "/tmp/app/node_modules")
         let assessment = VitalityEngine.shared.assess(url: modulesURL, size: 25_000_000, isDirectory: true)
-        #expect(assessment.level == .safeToDelete)
-        #expect(assessment.category == .devArtifacts)
-        #expect(assessment.canBeRebuilt == true)
+        XCTAssertEqual(assessment.level, .safeToDelete)
+        XCTAssertEqual(assessment.category, .devArtifacts)
+        XCTAssertTrue(assessment.canBeRebuilt)
     }
 }
 
-@Suite("File Categorization and Sizing")
-struct FileSystemUtilityTests {
-    @Test("Categorizes extensions into semantic buckets")
-    func categorizesExtensions() {
-        #expect(FileTypeCategory.categorize(url: URL(filePath: "/tmp/spec.pdf")) == .documents)
-        #expect(FileTypeCategory.categorize(url: URL(filePath: "/tmp/icon.png")) == .images)
-        #expect(FileTypeCategory.categorize(url: URL(filePath: "/tmp/demo.mp4")) == .media)
-        #expect(FileTypeCategory.categorize(url: URL(filePath: "/tmp/build.dmg")) == .archives)
-        #expect(FileTypeCategory.categorize(url: URL(filePath: "/tmp/App.swift")) == .developer)
+final class FileSystemUtilityTests: XCTestCase {
+    func testCategorizesExtensions() {
+        XCTAssertEqual(FileTypeCategory.categorize(url: URL(filePath: "/tmp/spec.pdf")), .documents)
+        XCTAssertEqual(FileTypeCategory.categorize(url: URL(filePath: "/tmp/icon.png")), .images)
+        XCTAssertEqual(FileTypeCategory.categorize(url: URL(filePath: "/tmp/demo.mp4")), .media)
+        XCTAssertEqual(FileTypeCategory.categorize(url: URL(filePath: "/tmp/build.dmg")), .archives)
+        XCTAssertEqual(FileTypeCategory.categorize(url: URL(filePath: "/tmp/App.swift")), .developer)
     }
 
-    @Test("FileSystemSizer sums files and skips symlinks")
-    func sizerSkipsSymlinks() throws {
+    func testSizerSkipsSymlinks() throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "crucial-sizer-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -74,14 +66,12 @@ struct FileSystemUtilityTests {
         )
 
         let measured = FileSystemSizer.size(at: root)
-        #expect(measured == 2048)
+        XCTAssertEqual(measured, 2048)
     }
 }
 
-@Suite("3-Stage Duplicate Detection")
-struct DuplicateDetectionTests {
-    @Test("Detects identical bytes and rejects middle-byte differences")
-    func detectsRealDuplicatesAndRejectsHeaderTailCollisions() throws {
+final class DuplicateDetectionTests: XCTestCase {
+    func testDetectsRealDuplicatesAndRejectsHeaderTailCollisions() throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "crucial-dups-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -108,17 +98,15 @@ struct DuplicateDetectionTests {
         ]
 
         let (groups, wasted) = DuplicateFinderService.detectDuplicates(in: items)
-        #expect(groups.count == 1)
-        #expect(groups.first?.duplicates.count == 1)
-        #expect(wasted == Int64(dataA.count))
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups.first?.duplicates.count, 1)
+        XCTAssertEqual(wasted, Int64(dataA.count))
     }
 }
 
-@Suite("Safety Trash Guardrails and Diagnostics")
 @MainActor
-struct SafetyAndDiagnosticTests {
-    @Test("Blocks trashing vital items and protected symlink targets")
-    func blocksVitalAndSymlinkTrash() throws {
+final class SafetyAndDiagnosticTests: XCTestCase {
+    func testBlocksVitalAndSymlinkTrash() throws {
         let vitalItem = FileItem(
             url: URL(filePath: "/tmp/nonexistent-vital"),
             size: 100,
@@ -127,11 +115,11 @@ struct SafetyAndDiagnosticTests {
             assessment: .protectedSystem
         )
 
-        #expect {
-            try SafetyTrashService.shared.trash(item: vitalItem)
-        } throws: { error in
-            if case TrashError.protectedItem = error { return true }
-            return false
+        XCTAssertThrowsError(try SafetyTrashService.shared.trash(item: vitalItem)) { error in
+            if case TrashError.protectedItem = error {
+                return
+            }
+            XCTFail("Expected TrashError.protectedItem, got \(error)")
         }
 
         let root = FileManager.default.temporaryDirectory
@@ -153,16 +141,15 @@ struct SafetyAndDiagnosticTests {
             assessment: .standardSafe
         )
 
-        #expect {
-            try SafetyTrashService.shared.trash(item: symlinkItem)
-        } throws: { error in
-            if case TrashError.symlinkTargetProtected = error { return true }
-            return false
+        XCTAssertThrowsError(try SafetyTrashService.shared.trash(item: symlinkItem)) { error in
+            if case TrashError.symlinkTargetProtected = error {
+                return
+            }
+            XCTFail("Expected TrashError.symlinkTargetProtected, got \(error)")
         }
     }
 
-    @Test("Diagnostic engine produces clean copy without em dashes")
-    func diagnosticCopyClean() async {
+    func testDiagnosticCopyClean() async {
         let sample = FileItem(
             url: URL(filePath: "/tmp/sample-project/node_modules"),
             size: 12_000_000,
@@ -173,9 +160,9 @@ struct SafetyAndDiagnosticTests {
 
         let profile = await FileDiagnosticEngine.shared.profile(item: sample)
         let emDash = "\u{2014}"
-        #expect(!profile.functionalPurpose.contains(emDash))
-        #expect(!profile.immediateImpact.contains(emDash))
-        #expect(!profile.deletionVerdict.contains(emDash))
-        #expect(profile.safetyConfidencePercent >= 0 && profile.safetyConfidencePercent <= 100)
+        XCTAssertFalse(profile.functionalPurpose.contains(emDash))
+        XCTAssertFalse(profile.immediateImpact.contains(emDash))
+        XCTAssertFalse(profile.deletionVerdict.contains(emDash))
+        XCTAssertTrue(profile.safetyConfidencePercent >= 0 && profile.safetyConfidencePercent <= 100)
     }
 }

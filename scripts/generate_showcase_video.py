@@ -1,4 +1,5 @@
 import os, sys, math, subprocess
+from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 WIDTH, HEIGHT = 1920, 1080
@@ -32,10 +33,11 @@ except Exception:
     font_huge = font_hero = font_h2 = font_card_title = font_card_sub = font_mono = font_mono_lg = font_stat = font_badge = ImageFont.load_default()
 
 # Asset paths
-ICON_PATH = "/Users/py/.gemini/antigravity/scratch/crucial/resources/AppIcon.png"
+ROOT = Path(__file__).resolve().parent.parent
+ICON_PATH = str(ROOT / "resources/AppIcon.png")
 AUDIO_PATH = "/tmp/audio_30s.m4a"
-OUTPUT_VIDEO = "/Users/py/.gemini/antigravity/scratch/crucial/docs/crucial-showcase.mp4"
-POSTER_PATH = "/Users/py/.gemini/antigravity/scratch/crucial/docs/video-poster.jpg"
+OUTPUT_VIDEO = str(ROOT / "docs/crucial-showcase.mp4")
+POSTER_PATH = str(ROOT / "docs/video-poster.jpg")
 
 raw_icon = Image.open(ICON_PATH).convert("RGBA")
 uninstaller_img = Image.open("/tmp/screen_uninstaller_scanned.png").convert("RGBA")
@@ -275,7 +277,7 @@ for frame in range(TOTAL_FRAMES):
             render_cursor(canvas, cur_x, cur_y)
             
     # =========================================================================
-    # SCENE 2: The Core Hero — App Uninstaller (6.3s - 12.7s, frames 190 - 380)
+    # SCENE 2: The Core Hero - App Uninstaller (6.3s - 12.7s, frames 190 - 380)
     # =========================================================================
     elif frame < 380:
         rel = frame - 190
@@ -345,7 +347,7 @@ for frame in range(TOTAL_FRAMES):
             canvas.paste(badge, (badge_x, badge_y), badge)
             
     # =========================================================================
-    # SCENE 3: Onboard Local AI — Crucial Assistant (12.7s - 18.7s, frames 380 - 560)
+    # SCENE 3: Onboard Local AI - Crucial Assistant (12.7s - 18.7s, frames 380 - 560)
     # =========================================================================
     elif frame < 560:
         rel = frame - 380
@@ -432,11 +434,11 @@ for frame in range(TOTAL_FRAMES):
             b2_x = int(1100 + (1.0 - b2_p) * 400)
             render_bento_stat(canvas, b2_x, 415, 720, 165, "0 MB RAM", "Zero Background Daemons", "Quits completely when closed. No silent background polling.", color=ACCENT_LIGHT)
             
-        # Bento 3: 5.7 MB Universal Binary
+        # Bento 3: 3.7 MB Apple Silicon Binary
         b3_p = ease_out_back((rel - 30) / 25.0)
         if rel >= 30:
             b3_x = int(1100 + (1.0 - b3_p) * 400)
-            render_bento_stat(canvas, b3_x, 610, 720, 165, "5.7 MB", "Universal Native Binary", "Handcrafted in 100% pure Swift & Metal. Zero Electron bloat.", color=TEXT_PRIMARY)
+            render_bento_stat(canvas, b3_x, 610, 720, 165, "3.7 MB", "Apple Silicon Binary", "Handcrafted in 100% pure Swift & Metal. Zero Electron bloat.", color=TEXT_PRIMARY)
             
     # =========================================================================
     # SCENE 5: Climax & Outro (24.3s - 30.0s, frames 730 - 900)

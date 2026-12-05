@@ -1,6 +1,8 @@
 import os
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
 
 def create_mac_icon(input_path, output_icns_path):
@@ -74,7 +76,8 @@ def create_mac_icon(input_path, output_icns_path):
     print(f"Successfully generated macOS icns at: {output_icns_path}")
 
 if __name__ == "__main__":
-    src_img = "/Users/py/.gemini/antigravity/brain/00ae5fcb-d908-4b18-b30f-492f2b51b4f0/crucial_app_icon_1795358578772.jpg"
-    out_icns = "/Users/py/.gemini/antigravity/scratch/crucial/resources/AppIcon.icns"
-    os.makedirs("/Users/py/.gemini/antigravity/scratch/crucial/resources", exist_ok=True)
-    create_mac_icon(src_img, out_icns)
+    root_dir = Path(__file__).resolve().parent.parent
+    src_img = sys.argv[1] if len(sys.argv) > 1 else str(root_dir / "resources" / "AppIcon.png")
+    res_dir = root_dir / "resources"
+    res_dir.mkdir(parents=True, exist_ok=True)
+    create_mac_icon(src_img, str(res_dir / "AppIcon.icns"))

@@ -11,3 +11,8 @@ models/*.gguf
 bin/
 dist/
 dmg_staging/
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
