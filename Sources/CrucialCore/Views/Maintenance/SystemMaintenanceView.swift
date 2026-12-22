@@ -73,7 +73,7 @@ private struct MaintenanceTaskRow: View {
                 if let resultMessage = task.resultMessage {
                     Text(resultMessage)
                         .font(.caption)
-                        .foregroundStyle(task.isCompleted ? CrucialTheme.accentInk : CrucialTheme.starOchre)
+                        .foregroundStyle(task.didFail ? CrucialTheme.starOchre : CrucialTheme.accentInk)
                         .padding(.top, 2)
                 }
             }
@@ -84,7 +84,7 @@ private struct MaintenanceTaskRow: View {
                 ProgressView()
                     .controlSize(.small)
             } else {
-                Button(task.isCompleted ? "Run Again" : "Run", action: onRun)
+                Button(task.didFail ? "Retry" : (task.isCompleted ? "Run Again" : "Run"), action: onRun)
                     .buttonStyle(.bordered)
             }
         }

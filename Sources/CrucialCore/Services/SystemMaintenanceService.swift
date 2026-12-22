@@ -45,34 +45,88 @@ public final class SystemMaintenanceService {
     public func executeTask(at index: Int) async {
         guard tasks.indices.contains(index) else { return }
         tasks[index].isExecuting = true
+        tasks[index].didFail = false
         tasks[index].resultMessage = nil
 
         switch index {
         case 0:
-            let result = await SubprocessRunner.run(executable: "/usr/bin/tmutil", arguments: ["thinlocalsnapshots", "/", "10000000000", "4"])
-            tasks[index].resultMessage = result.localizedStandardContains("Thinned") || !result.isEmpty
-                ? "APFS local snapshots thinned."
-                : "Snapshots checked: no purgeable local delta blocks."
+            let result = await SubprocessRunner.runWithStatus(
+                executable: "/usr/bin/tmutil",
+                arguments: ["thinlocalsnapshots", "/", "10000000000", "4"]
+            )
+            if result.exitCode == 0 {
+                tasks[index].resultMessage = result.stdout.localizedStandardContains("Thinned")
+                    ? "APFS local snapshots thinned."
+                    : "No eligible Time Machine local snapshots to thin."
+                tasks[index].isCompleted = true
+            } else {
+                let detail = result.stderr.isEmpty ? result.stdout : result.stderr
+                tasks[index].resultMessage = detail.isEmpty
+                    ? "tmutil failed (exit \(result.exitCode))."
+                    : "Snapshot thinning failed: \(detail)"
+                tasks[index].didFail = true
+                tasks[index].isCompleted = false
+            }
 
         case 1:
-            _ = await SubprocessRunner.run(executable: "/usr/bin/dscacheutil", arguments: ["-flushcache"])
-            tasks[index].resultMessage = "DNS cache flushed."
+            let result = await SubprocessRunner.runWithStatus(
+                executable: "/usr/bin/dscacheutil",
+                arguments: ["-flushcache"]
+            )
+            if result.exitCode == 0 {
+                tasks[index].resultMessage = "User DNS cache flushed. System mDNSResponder reload requires admin ('sudo killall -HUP mDNSResponder')."
+                tasks[index].isCompleted = true
+            } else {
+                let detail = result.stderr.isEmpty ? "exit \(result.exitCode)" : result.stderr
+                tasks[index].resultMessage = "DNS cache flush failed: \(detail)"
+                tasks[index].didFail = true
+                tasks[index].isCompleted = false
+            }
 
         case 2:
-            _ = await SubprocessRunner.run(executable: "/usr/sbin/purge", arguments: [])
-            tasks[index].resultMessage = "Inactive buffer pages cleared."
+            let result = await SubprocessRunner.runWithStatus(
+                executable: "/usr/sbin/purge",
+                arguments: []
+            )
+            if result.exitCode == 0 {
+                tasks[index].resultMessage = "Inactive buffer pages cleared."
+                tasks[index].isCompleted = true
+            } else {
+                let detail = result.stderr.isEmpty ? result.stdout : result.stderr
+                if detail.localizedStandardContains("Operation not permitted") {
+                    tasks[index].resultMessage = "Requires administrator privileges. Run 'sudo purge' in Terminal."
+                } else {
+                    tasks[index].resultMessage = "purge failed (exit \(result.exitCode)): \(detail)"
+                }
+                tasks[index].didFail = true
+                tasks[index].isCompleted = false
+            }
 
         case 3:
-            let result = await SubprocessRunner.run(executable: "/usr/bin/mdutil", arguments: ["-s", "/"])
-            tasks[index].resultMessage = result.localizedStandardContains("Indexing enabled")
-                ? "Spotlight indexing verified active."
-                : "Spotlight status checked."
+            let result = await SubprocessRunner.runWithStatus(
+                executable: "/usr/bin/mdutil",
+                arguments: ["-s", "/"]
+            )
+            if result.exitCode == 0 {
+                if result.stdout.localizedStandardContains("Indexing enabled") {
+                    tasks[index].resultMessage = "Spotlight indexing verified active."
+                } else if result.stdout.localizedStandardContains("Indexing disabled") {
+                    tasks[index].resultMessage = "Spotlight indexing is disabled on /."
+                } else {
+                    tasks[index].resultMessage = result.stdout.isEmpty ? "Spotlight status checked." : result.stdout
+                }
+                tasks[index].isCompleted = true
+            } else {
+                let detail = result.stderr.isEmpty ? "exit \(result.exitCode)" : result.stderr
+                tasks[index].resultMessage = "Spotlight check failed: \(detail)"
+                tasks[index].didFail = true
+                tasks[index].isCompleted = false
+            }
 
         default:
             break
         }
 
         tasks[index].isExecuting = false
-        tasks[index].isCompleted = true
     }
 }

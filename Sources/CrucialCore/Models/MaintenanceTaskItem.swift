@@ -7,6 +7,7 @@ public struct MaintenanceTaskItem: Identifiable, Sendable, Equatable {
     public let iconName: String
     public var isExecuting: Bool
     public var isCompleted: Bool
+    public var didFail: Bool
     public var resultMessage: String?
 
     public init(
@@ -16,6 +17,7 @@ public struct MaintenanceTaskItem: Identifiable, Sendable, Equatable {
         iconName: String,
         isExecuting: Bool = false,
         isCompleted: Bool = false,
+        didFail: Bool = false,
         resultMessage: String? = nil
     ) {
         self.id = id
@@ -24,6 +26,7 @@ public struct MaintenanceTaskItem: Identifiable, Sendable, Equatable {
         self.iconName = iconName
         self.isExecuting = isExecuting
         self.isCompleted = isCompleted
+        self.didFail = didFail
         self.resultMessage = resultMessage
     }
 }

@@ -52,11 +52,13 @@ public final class CPUMonitorService {
 
         var totalUsage: Double = 0.0
         for i in 0..<Int(threadsCount) {
+            let thread = threadsList[i]
+            defer { mach_port_deallocate(mach_task_self_, thread) }
             var threadInfo = thread_basic_info()
             var threadInfoCount = mach_msg_type_number_t(THREAD_INFO_MAX)
             let kr = withUnsafeMutablePointer(to: &threadInfo) {
                 $0.withMemoryRebound(to: integer_t.self, capacity: 1) {
-                    thread_info(threadsList[i], thread_flavor_t(THREAD_BASIC_INFO), $0, &threadInfoCount)
+                    thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &threadInfoCount)
                 }
             }
             if kr == KERN_SUCCESS && (threadInfo.flags & TH_FLAGS_IDLE) == 0 {

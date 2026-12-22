@@ -14,6 +14,63 @@ public final class VitalityEngine: Sendable {
         "/Applications"
     ]
 
+    private static let nonOrphanSupportFolderNames: Set<String> = [
+        "dock", "finder", "crashreporter", "callhistorydb", "callhistorytransactions",
+        "clouddocs", "fileprovider", "mobilesync", "addressbook", "facetime",
+        "diskimages", "icloud", "icdd", "homeenergyd", "locationaccessstored",
+        "familycircled", "askpermission", "google", "microsoft", "chromium",
+        "openai", "mozilla", "adobe", "jetbrains", "steam", "gnpdatastore",
+        "go", "astryx", "vlt", "gk", "io.branch", "crucial", "syncservices",
+        "knowledge", "networkserviceproxy", "differentialprivacy"
+    ]
+
+    public static func installedApplicationNamesLowercased() -> Set<String> {
+        let appDirs = [
+            URL(fileURLWithPath: "/Applications"),
+            URL(fileURLWithPath: "/System/Applications"),
+            URL.homeDirectory.appending(path: "Applications")
+        ]
+        var names: Set<String> = []
+        let fm = FileManager.default
+        for dir in appDirs {
+            guard let items = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for url in items where url.pathExtension == "app" {
+                names.insert(url.deletingPathExtension().lastPathComponent.lowercased())
+                if let bundle = Bundle(url: url) {
+                    if let bundleName = bundle.object(forInfoDictionaryKey: "CFBundleName") as? String {
+                        names.insert(bundleName.lowercased())
+                    }
+                    if let displayName = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String {
+                        names.insert(displayName.lowercased())
+                    }
+                    if let bid = bundle.bundleIdentifier {
+                        names.insert(bid.lowercased())
+                    }
+                }
+            }
+        }
+        return names
+    }
+
+    public static func isSupportFolderProtectedOrInstalled(_ folderName: String, installedNames: Set<String>? = nil) -> Bool {
+        let lower = folderName.lowercased()
+        if lower.hasPrefix(".") || lower.contains("apple") || lower.hasPrefix("com.apple.") || lower.hasPrefix("default.store") {
+            return true
+        }
+        if nonOrphanSupportFolderNames.contains(lower) {
+            return true
+        }
+        let installed = installedNames ?? installedApplicationNamesLowercased()
+        if installed.contains(lower) {
+            return true
+        }
+        return false
+    }
+
     private let protectedExtensions: Set<String> = [
         "swift", "rs", "go", "py", "ts", "js", "cpp", "c", "h", "java", "kt",
         "keychain", "plist", "app", "framework", "kext"
@@ -171,17 +228,15 @@ public final class VitalityEngine: Sendable {
         // 8. Application Support Residue
         if path.contains("/Library/Application Support/") {
             let component = url.lastPathComponent
-            let possibleAppPath = "/Applications/\(component).app"
-            let possibleSysAppPath = "/System/Applications/\(component).app"
-            let appInstalled = FileManager.default.fileExists(atPath: possibleAppPath) || FileManager.default.fileExists(atPath: possibleSysAppPath)
+            let protectedOrInstalled = Self.isSupportFolderProtectedOrInstalled(component)
 
-            if !appInstalled && !component.lowercased().contains("apple") {
+            if !protectedOrInstalled {
                 return VitalityAssessment(
-                    level: .safeToDelete,
-                    riskScore: 15,
+                    level: .caution,
+                    riskScore: 45,
                     category: .appResidue,
-                    summary: "Orphaned Residue from \(component)",
-                    impact: "Support folder left behind after the parent application was removed.",
+                    summary: "Possible Orphaned Residue (\(component))",
+                    impact: "No matching installed app name found. Review contents before moving to Trash.",
                     canBeRebuilt: false,
                     rebuildCommand: nil,
                     aiGenerated: false
@@ -192,7 +247,7 @@ public final class VitalityEngine: Sendable {
                     riskScore: 60,
                     category: .appResidue,
                     summary: "Active Application Support Data for \(component)",
-                    impact: "May hold preferences or local databases for an installed application. Review before trashing.",
+                    impact: "May hold preferences or local databases for an installed application or macOS component. Review before trashing.",
                     canBeRebuilt: false,
                     rebuildCommand: nil,
                     aiGenerated: false

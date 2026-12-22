@@ -11,9 +11,16 @@ public final class SafetyTrashService {
     public var lastDeletedCount: Int = 0
     public var lastFreedBytes: Int64 = 0
 
-    private let protectedResolvedPrefixes: [String] = [
+    private nonisolated static let protectedResolvedPrefixes: [String] = [
         "/System", "/usr", "/bin", "/sbin", "/private/var", "/Library/Extensions"
     ]
+
+    public nonisolated static func isProtectedPath(_ resolvedPath: String) -> Bool {
+        if resolvedPath == "/" { return true }
+        return protectedResolvedPrefixes.contains { prefix in
+            resolvedPath == prefix || resolvedPath.hasPrefix(prefix + "/")
+        }
+    }
 
     private init() {}
 
@@ -23,7 +30,7 @@ public final class SafetyTrashService {
         }
 
         let resolved = item.url.resolvingSymlinksInPath().path
-        if protectedResolvedPrefixes.contains(where: { resolved.hasPrefix($0) }) {
+        if Self.isProtectedPath(resolved) {
             throw TrashError.symlinkTargetProtected(item.path)
         }
 
@@ -66,7 +73,7 @@ public final class SafetyTrashService {
     /// Safely stages an arbitrary URL (such as an app bundle or residue directory) to Trash without AppleScript injection.
     public func recycleURLSafely(_ url: URL) async throws {
         let resolved = url.resolvingSymlinksInPath().path
-        if protectedResolvedPrefixes.contains(where: { resolved.hasPrefix($0) }) {
+        if Self.isProtectedPath(resolved) {
             throw TrashError.symlinkTargetProtected(url.path)
         }
 

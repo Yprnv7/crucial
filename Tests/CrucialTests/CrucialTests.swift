@@ -165,4 +165,30 @@ final class SafetyAndDiagnosticTests: XCTestCase {
         XCTAssertFalse(profile.deletionVerdict.contains(emDash))
         XCTAssertTrue(profile.safetyConfidencePercent >= 0 && profile.safetyConfidencePercent <= 100)
     }
+
+    func testProtectedPathUsesSegmentBoundaries() {
+        XCTAssertTrue(SafetyTrashService.isProtectedPath("/"))
+        XCTAssertTrue(SafetyTrashService.isProtectedPath("/bin"))
+        XCTAssertTrue(SafetyTrashService.isProtectedPath("/bin/sh"))
+        XCTAssertTrue(SafetyTrashService.isProtectedPath("/System/Library"))
+        XCTAssertFalse(SafetyTrashService.isProtectedPath("/binary_export"))
+        XCTAssertFalse(SafetyTrashService.isProtectedPath("/Users/demo/Downloads/file.zip"))
+    }
+
+    func testSupportFolderProtectionExcludesVendorsAndSystemDirs() {
+        XCTAssertTrue(VitalityEngine.isSupportFolderProtectedOrInstalled("CrashReporter", installedNames: []))
+        XCTAssertTrue(VitalityEngine.isSupportFolderProtectedOrInstalled("Google", installedNames: []))
+        XCTAssertTrue(VitalityEngine.isSupportFolderProtectedOrInstalled("astryx", installedNames: []))
+        XCTAssertTrue(VitalityEngine.isSupportFolderProtectedOrInstalled("com.apple.spotlight", installedNames: []))
+        XCTAssertTrue(VitalityEngine.isSupportFolderProtectedOrInstalled("MyApp", installedNames: ["myapp"]))
+        XCTAssertFalse(VitalityEngine.isSupportFolderProtectedOrInstalled("SomeRemovedOldApp", installedNames: ["myapp"]))
+    }
+
+    func testCPUMonitorReturnsBoundedValues() {
+        let cpu = CPUMonitorService.readProcessCPU()
+        let mem = CPUMonitorService.readProcessMemoryMB()
+        XCTAssertGreaterThanOrEqual(cpu, 0.0)
+        XCTAssertLessThanOrEqual(cpu, 800.0)
+        XCTAssertGreaterThan(mem, 0.0)
+    }
 }

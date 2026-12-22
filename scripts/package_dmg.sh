@@ -18,15 +18,18 @@ fi
 mkdir -p "$DIST_DIR"
 rm -f "$DMG_PATH"
 
-STAGING="/tmp/crucial_dmg_staging"
-rm -rf "$STAGING"
-mkdir -p "$STAGING"
+STAGING="$(mktemp -d "${TMPDIR:-/tmp}/crucial_dmg_staging.XXXXXX")"
+trap 'rm -rf "$STAGING"' EXIT
 
 echo "==> Staging Crucial.app, Applications shortcut, and Gatekeeper helper..."
-cp -R "$APP_PATH" "$STAGING/Crucial.app"
+ditto "$APP_PATH" "$STAGING/Crucial.app"
 find "$STAGING/Crucial.app/Contents/Resources/models" -type l -delete 2>/dev/null || true
 xattr -cr "$STAGING/Crucial.app" || true
-codesign --force --deep --sign - "$STAGING/Crucial.app"
+if [ -d "$STAGING/Crucial.app/Contents/Resources/bin" ]; then
+    find "$STAGING/Crucial.app/Contents/Resources/bin" -maxdepth 1 -type f \( -name "*.dylib" -o -name "llama-cli" \) -exec codesign --force --sign - {} \;
+fi
+codesign --force --sign - "$STAGING/Crucial.app"
+codesign --verify --deep --strict "$STAGING/Crucial.app"
 ln -s /Applications "$STAGING/Applications"
 
 # Add one-click double-clickable installer / Gatekeeper helper script

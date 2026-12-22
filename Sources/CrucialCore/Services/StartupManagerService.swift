@@ -90,15 +90,37 @@ public final class StartupManagerService {
         let newURL = item.isEnabled
             ? URL(fileURLWithPath: currentPath + ".disabled")
             : URL(fileURLWithPath: currentPath.replacing(".disabled", with: ""))
+        let domainTarget = item.isSystemLevel ? "system" : "gui/\(getuid())"
 
-        do {
-            try FileManager.default.moveItem(at: item.plistURL, to: newURL)
-            lastErrorMessage = nil
-            Task {
-                await scanStartupItems()
+        Task {
+            if item.isEnabled && !item.isSystemLevel {
+                // Unload active user agent before renaming (ignore non-zero if already unloaded)
+                _ = await SubprocessRunner.runWithStatus(
+                    executable: "/bin/launchctl",
+                    arguments: ["bootout", domainTarget, currentPath]
+                )
             }
-        } catch {
-            lastErrorMessage = "Permission denied modifying '\(item.label)': \(error.localizedDescription)"
+
+            do {
+                try FileManager.default.moveItem(at: item.plistURL, to: newURL)
+                if !item.isEnabled && !item.isSystemLevel {
+                    let boot = await SubprocessRunner.runWithStatus(
+                        executable: "/bin/launchctl",
+                        arguments: ["bootstrap", domainTarget, newURL.path]
+                    )
+                    if boot.exitCode != 0 {
+                        let detail = boot.stderr.isEmpty ? "exit \(boot.exitCode)" : boot.stderr
+                        lastErrorMessage = "Enabled '\(item.label)' on disk, but launchctl bootstrap reported: \(detail)"
+                    } else {
+                        lastErrorMessage = nil
+                    }
+                } else {
+                    lastErrorMessage = nil
+                }
+                await scanStartupItems()
+            } catch {
+                lastErrorMessage = "Permission denied modifying '\(item.label)': \(error.localizedDescription)"
+            }
         }
     }
 

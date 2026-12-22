@@ -7,8 +7,13 @@ import os
 public final class LocalLLMService {
     public static let shared = LocalLLMService()
 
+    private static let logger = Logger(subsystem: "com.crucial.cleaner", category: "LocalLLMService")
+
     public var isGenerating: Bool = false
     public var isModelReady: Bool = false
+    public var isBinaryReady: Bool = false
+    public var statusSummary: String = "Checking offline runtime..."
+    public var lastErrorMessage: String?
 
     public struct ChatTurn: Sendable, Equatable {
         public let role: String
@@ -28,7 +33,7 @@ public final class LocalLLMService {
             return appSupportBin
         }
         let packageBin = Self.packageRoot.appending(path: "bin/llama-b12633/llama-cli").path
-        return packageBin
+        return FileManager.default.isExecutableFile(atPath: packageBin) ? packageBin : ""
     }
 
     /// Discovers the bundled or local quantized GGUF model dynamically without hardcoded user paths.
@@ -41,7 +46,8 @@ public final class LocalLLMService {
         if FileManager.default.fileExists(atPath: appSupportModel) {
             return appSupportModel
         }
-        return Self.packageRoot.appending(path: "models/llama-3.2-1b-instruct-q4_k_m.gguf").path
+        let packageModel = Self.packageRoot.appending(path: "models/llama-3.2-1b-instruct-q4_k_m.gguf").path
+        return FileManager.default.fileExists(atPath: packageModel) ? packageModel : ""
     }
 
     private static var packageRoot: URL {
@@ -52,6 +58,8 @@ public final class LocalLLMService {
             .deletingLastPathComponent()
     }
 
+    private var verifyTask: Task<Void, Never>?
+
     private init() {
         checkModelStatus()
     }
@@ -61,16 +69,58 @@ public final class LocalLLMService {
     }
 
     public func checkModelStatus() {
-        let path = modelPath
-        guard FileManager.default.fileExists(atPath: path),
-              let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let size = attrs[.size] as? Int64,
-              size > 700_000_000
-        else {
+        verifyTask?.cancel()
+
+        let model = modelPath
+        let binary = binPath
+        let hasValidModel: Bool
+        if !model.isEmpty,
+           FileManager.default.fileExists(atPath: model),
+           let attrs = try? FileManager.default.attributesOfItem(atPath: model),
+           let size = attrs[.size] as? Int64,
+           size > 700_000_000 {
+            hasValidModel = true
+        } else {
+            hasValidModel = false
+        }
+
+        let hasBinary = !binary.isEmpty && FileManager.default.isExecutableFile(atPath: binary)
+        guard hasValidModel else {
+            isBinaryReady = false
             isModelReady = false
+            lastErrorMessage = nil
+            statusSummary = hasBinary ? "Model Not Installed (Using Built-in Rules)" : "Using Deterministic Rule Engine"
             return
         }
-        isModelReady = true
+
+        guard hasBinary else {
+            isBinaryReady = false
+            isModelReady = false
+            lastErrorMessage = "llama-cli binary not found in app bundle or Application Support."
+            statusSummary = "Binary Missing (Using Built-in Rules)"
+            return
+        }
+
+        // Optimistically show checking until llama-cli --version actually exits 0 (catches missing dylibs / exit 134).
+        isModelReady = false
+        statusSummary = "Verifying offline runtime..."
+        verifyTask = Task { [weak self] in
+            let res = await SubprocessRunner.runWithStatus(executable: binary, arguments: ["--version"])
+            guard !Task.isCancelled, let self else { return }
+            if res.exitCode == 0 {
+                self.isBinaryReady = true
+                self.isModelReady = true
+                self.lastErrorMessage = nil
+                self.statusSummary = "Ready (Offline)"
+            } else {
+                self.isBinaryReady = false
+                self.isModelReady = false
+                let detail = res.stderr.isEmpty ? "exit \(res.exitCode)" : String(res.stderr.prefix(180))
+                self.lastErrorMessage = "llama-cli failed self-check (\(detail))."
+                self.statusSummary = "Runtime Error (Using Built-in Rules)"
+                Self.logger.error("llama-cli self-check failed: \(self.lastErrorMessage ?? "", privacy: .public)")
+            }
+        }
     }
 
     public func streamFreeformAnswer(for query: String, onToken: @escaping @MainActor (String) -> Void) async -> String {
@@ -95,7 +145,7 @@ public final class LocalLLMService {
         let buffer = OSAllocatedUnfairLock(initialState: "")
         let headerPassed = OSAllocatedUnfairLock(initialState: false)
 
-        _ = await SubprocessRunner.stream(executable: binPath, arguments: args) { chunk in
+        let exitCode = await SubprocessRunner.stream(executable: binPath, arguments: args) { chunk in
             let delta = buffer.withLock { acc -> String? in
                 acc += chunk
                 let alreadyPassed = headerPassed.withLock { $0 }
@@ -121,7 +171,14 @@ public final class LocalLLMService {
         }
 
         let finalRaw = buffer.withLock { $0 }
-        let cleanText = extractAssistantOutput(from: finalRaw)
+        if exitCode != 0 {
+            lastErrorMessage = "llama-cli exited with status \(exitCode). Using built-in rules."
+            isBinaryReady = false
+            isModelReady = false
+            statusSummary = "Runtime Error (Using Built-in Rules)"
+            Self.logger.error("streamFreeformAnswer llama-cli failed with exit \(exitCode)")
+        }
+        let cleanText = exitCode == 0 ? extractAssistantOutput(from: finalRaw) : ""
         let result = cleanText.isEmpty ? generateBuiltInTechnicalAnswer(for: query) : cleanText
 
         conversationHistory.append(ChatTurn(role: "user", content: query))
@@ -162,8 +219,17 @@ public final class LocalLLMService {
         """
 
         let prompt = "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\(systemPrompt)<|eot_id|><|start_header_id|>user<|end_header_id|>\n\(userPrompt)<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n"
-        let output = await SubprocessRunner.run(executable: binPath, arguments: llamaArguments(prompt: prompt, maxTokens: 350))
-        return extractAssistantOutput(from: output)
+        let res = await SubprocessRunner.runWithStatus(executable: binPath, arguments: llamaArguments(prompt: prompt, maxTokens: 350))
+        if res.exitCode != 0 {
+            let detail = res.stderr.isEmpty ? "exit \(res.exitCode)" : String(res.stderr.prefix(180))
+            lastErrorMessage = "llama-cli inference failed (\(detail))."
+            isBinaryReady = false
+            isModelReady = false
+            statusSummary = "Runtime Error (Using Built-in Rules)"
+            Self.logger.error("runLlamaInference failed: \(self.lastErrorMessage ?? "", privacy: .public)")
+            return ""
+        }
+        return extractAssistantOutput(from: res.stdout)
     }
 
     private func llamaArguments(prompt: String, maxTokens: Int) -> [String] {

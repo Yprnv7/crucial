@@ -63,8 +63,16 @@ public struct CrucialSettingsView: View {
             Form {
                 Section("Offline Model Runtime") {
                     LabeledContent("Status") {
-                        Text(llm.isModelReady ? "Ready (Offline)" : "Using Deterministic Rule Engine")
-                            .foregroundStyle(llm.isModelReady ? CrucialTheme.accentInk : CrucialTheme.textSecondary)
+                        Text(llm.statusSummary)
+                            .foregroundStyle(llm.isModelReady ? CrucialTheme.accentInk : (llm.lastErrorMessage == nil ? CrucialTheme.textSecondary : CrucialTheme.starOchre))
+                    }
+                    if let error = llm.lastErrorMessage {
+                        LabeledContent("Last Error") {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(CrucialTheme.starOchre)
+                                .lineLimit(3)
+                        }
                     }
                     LabeledContent("llama-cli Binary") {
                         Text(llm.binPath.isEmpty ? "Not bundled or found in Application Support" : llm.binPath)
