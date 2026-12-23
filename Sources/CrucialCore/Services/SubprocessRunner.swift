@@ -20,6 +20,7 @@ public enum SubprocessRunner: Sendable {
     public nonisolated static func runWithStatus(executable: String, arguments: [String]) async -> CommandResult {
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             logger.error("Executable missing at path: \(executable, privacy: .public)")
+            DiagnosticLogStore.recordAsync(category: "SubprocessRunner", message: "Executable missing at path: \(executable)")
             return CommandResult(stdout: "", stderr: "Executable missing at path: \(executable)", exitCode: -1)
         }
 
@@ -75,6 +76,7 @@ public enum SubprocessRunner: Sendable {
                 if proc.terminationStatus != 0 {
                     let snippet = String(stderr.prefix(240))
                     logger.error("Command failed (\(proc.terminationStatus)): \(executable, privacy: .public) \(snippet, privacy: .public)")
+                    DiagnosticLogStore.recordAsync(category: "SubprocessRunner", message: "Command failed (\(proc.terminationStatus)): \(URL(fileURLWithPath: executable).lastPathComponent) \(snippet)")
                 }
                 let alreadyResumed = resumed.withLock { state -> Bool in
                     if state { return true }
@@ -92,6 +94,7 @@ public enum SubprocessRunner: Sendable {
                 stdoutPipe.fileHandleForReading.readabilityHandler = nil
                 stderrPipe.fileHandleForReading.readabilityHandler = nil
                 logger.error("Failed to launch \(executable, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                DiagnosticLogStore.recordAsync(category: "SubprocessRunner", message: "Failed to launch \(URL(fileURLWithPath: executable).lastPathComponent): \(error.localizedDescription)")
                 let alreadyResumed = resumed.withLock { state -> Bool in
                     if state { return true }
                     state = true
@@ -226,6 +229,7 @@ public enum SubprocessRunner: Sendable {
                     let stderr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let snippet = String(stderr.prefix(240))
                     logger.error("Streaming command failed (\(proc.terminationStatus)): \(executable, privacy: .public) \(snippet, privacy: .public)")
+                    DiagnosticLogStore.recordAsync(category: "SubprocessRunner", message: "Streaming command failed (\(proc.terminationStatus)): \(URL(fileURLWithPath: executable).lastPathComponent) \(snippet)")
                 }
                 let alreadyResumed = resumed.withLock { state -> Bool in
                     if state { return true }
@@ -243,6 +247,7 @@ public enum SubprocessRunner: Sendable {
                 stdoutPipe.fileHandleForReading.readabilityHandler = nil
                 stderrPipe.fileHandleForReading.readabilityHandler = nil
                 logger.error("Failed to launch streaming command \(executable, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                DiagnosticLogStore.recordAsync(category: "SubprocessRunner", message: "Failed to launch streaming command \(URL(fileURLWithPath: executable).lastPathComponent): \(error.localizedDescription)")
                 let alreadyResumed = resumed.withLock { state -> Bool in
                     if state { return true }
                     state = true

@@ -1,11 +1,14 @@
 import AppKit
 import Foundation
 import Observation
+import os
 
 @Observable
 @MainActor
 public final class AppUninstallerService {
     public static let shared = AppUninstallerService()
+
+    private static let logger = Logger(subsystem: "com.crucial.cleaner", category: "AppUninstallerService")
 
     public var installedApps: [InstalledAppInfo] = []
     public var selectedApp: InstalledAppInfo?
@@ -385,6 +388,12 @@ public final class AppUninstallerService {
             itemsTrashed: itemsCount,
             errorMessage: errors.isEmpty ? nil : errors.joined(separator: "; ")
         )
+        if !errors.isEmpty {
+            Self.logger.error("Uninstall completed with \(errors.count) errors for \(app.name, privacy: .public)")
+            DiagnosticLogStore.shared.record(category: "AppUninstallerService", message: "Uninstall had \(errors.count) errors for \(app.name).")
+        } else if succeeded {
+            Self.logger.info("Uninstalled \(app.name, privacy: .public): \(itemsCount) items, \(totalFreed) bytes")
+        }
         lastResult = result
         return result
     }

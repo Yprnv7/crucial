@@ -9,17 +9,45 @@
     <meta property="og:description" content="Open-source SwiftUI macOS disk inspector, cache cleaner, and app uninstaller with Trash-first safety and offline diagnostics.">
     <meta property="og:url" content="https://yprnv7.github.io/crucial/">
     <meta property="og:image" content="https://yprnv7.github.io/crucial/video-poster.jpg">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Crucial | Native macOS Storage Inspector and Cleaner">
+    <meta name="twitter:description" content="Open-source SwiftUI macOS disk inspector, cache cleaner, and app uninstaller with Trash-first safety and offline diagnostics.">
+    <meta name="twitter:image" content="https://yprnv7.github.io/crucial/video-poster.jpg">
+    <link rel="canonical" href="https://yprnv7.github.io/crucial/">
     <link rel="icon" type="image/png" href="favicon.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="styles.css">
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "Crucial",
+      "operatingSystem": "macOS 14.0+",
+      "applicationCategory": "UtilitiesApplication",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "license": "https://opensource.org/licenses/MIT",
+      "url": "https://yprnv7.github.io/crucial/",
+      "downloadUrl": "https://github.com/Yprnv7/crucial/releases/download/v1.0.0/Crucial-1.0.0-arm64.dmg",
+      "softwareVersion": "1.0.0",
+      "description": "Open-source macOS disk inspector, developer cache cleaner, application uninstaller, and offline forensic utility built in Swift and SwiftUI."
+    }
+    </script>
 </head>
 <body>
+    <a href="#top" class="skip-link">Skip to main content</a>
     <header class="site-header">
         <div class="container header-inner">
             <a href="#top" class="brand-link">
-                <img src="AppIcon.png" alt="Crucial application icon" class="brand-icon" width="28" height="28">
+                <picture>
+                    <source srcset="brand-icon.webp" type="image/webp">
+                    <img src="brand-icon.png" alt="Crucial application icon" class="brand-icon" width="28" height="28">
+                </picture>
                 <span>Crucial</span>
             </a>
 
@@ -185,11 +213,18 @@ try FileManager.default.trashItem(at: url, resultingItemURL: &amp;out)</code></p
 
                 <div class="workspace-stage">
                     <div class="stage-image-wrap">
-                        <img
-                            id="workspace-preview-image"
-                            src="screens/dashboard.png"
-                            alt="Crucial Clean Dashboard summarizing reclaimable storage categories and live volume capacity"
-                        >
+                        <picture>
+                            <source id="workspace-preview-source" srcset="screens/dashboard.webp" type="image/webp">
+                            <img
+                                id="workspace-preview-image"
+                                src="screens/dashboard.png"
+                                width="1408"
+                                height="760"
+                                loading="lazy"
+                                decoding="async"
+                                alt="Crucial Clean Dashboard summarizing reclaimable storage categories and live volume capacity"
+                            >
+                        </picture>
                     </div>
 
                     <div class="stage-details">
@@ -319,6 +354,8 @@ try FileManager.default.trashItem(at: url, resultingItemURL: &amp;out)</code></p
         <div class="container footer-inner">
             <span>Crucial for macOS. Open-source MIT license.</span>
             <div class="footer-links">
+                <a href="privacy.html">Privacy &amp; Terms</a>
+                <a href="https://github.com/Yprnv7/crucial/blob/main/docs/ROLLBACK.md" target="_blank" rel="noopener">Rollback</a>
                 <a href="https://github.com/Yprnv7/crucial" target="_blank" rel="noopener">GitHub</a>
                 <a href="https://github.com/Yprnv7/crucial/releases" target="_blank" rel="noopener">Releases</a>
                 <a href="#top">Back to Top</a>

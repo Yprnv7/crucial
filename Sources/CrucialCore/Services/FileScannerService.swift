@@ -1,10 +1,14 @@
 import Foundation
 import Observation
+import os
 
 @Observable
 @MainActor
 public final class FileScannerService {
     public static let shared = FileScannerService()
+
+    private static let logger = Logger(subsystem: "com.crucial.cleaner", category: "FileScannerService")
+    private static let signposter = OSSignposter(logger: logger)
 
     public var isScanning: Bool = false
     public var scanProgressMessage: String = ""
@@ -152,6 +156,7 @@ public final class FileScannerService {
         totalCleanableBytes = 0
 
         let home = URL.homeDirectory
+        let interval = Self.signposter.beginInterval("QuickCleanScan")
         let scanTask = Task.detached(priority: .utility) { () -> ([JunkCategory: [FileItem]], DiskHardwareInfo) in
             let items = Self.crawlCleanableCategories(home: home)
             let hw = await Self.measureHardwareAndVolumeInfo(home: home, scannedItems: items)
@@ -160,6 +165,7 @@ public final class FileScannerService {
         activeScanTask = Task { _ = await scanTask.value }
 
         let (found, measuredHW) = await scanTask.value
+        Self.signposter.endInterval("QuickCleanScan", interval)
         guard !Task.isCancelled else { return }
 
         itemsByCategory = found
@@ -168,6 +174,8 @@ public final class FileScannerService {
         isScanning = false
         let formatted = ByteCountFormatter.string(fromByteCount: totalCleanableBytes, countStyle: .file)
         scanProgressMessage = "Scan complete: \(formatted) cleanable."
+        let totalItems = found.values.reduce(0) { $0 + $1.count }
+        Self.logger.info("Quick clean scan finished: \(totalItems) items, \(self.totalCleanableBytes) bytes selected")
     }
 
     private nonisolated static func measureHardwareAndVolumeInfo(

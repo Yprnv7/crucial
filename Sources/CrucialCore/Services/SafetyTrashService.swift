@@ -1,11 +1,14 @@
 import AppKit
 import Foundation
 import Observation
+import os
 
 @Observable
 @MainActor
 public final class SafetyTrashService {
     public static let shared = SafetyTrashService()
+
+    private static let logger = Logger(subsystem: "com.crucial.cleaner", category: "SafetyTrashService")
 
     public var history: [TrashedRecord] = []
     public var lastDeletedCount: Int = 0
@@ -26,11 +29,15 @@ public final class SafetyTrashService {
 
     public func trash(item: FileItem) throws {
         guard item.assessment.level != .vital else {
+            Self.logger.notice("Blocked Trash attempt on vital item")
+            DiagnosticLogStore.shared.record(category: "SafetyTrashService", level: "warning", message: "Blocked Trash attempt on vital item.")
             throw TrashError.protectedItem(item.path)
         }
 
         let resolved = item.url.resolvingSymlinksInPath().path
         if Self.isProtectedPath(resolved) {
+            Self.logger.notice("Blocked Trash attempt on symlink targeting protected path")
+            DiagnosticLogStore.shared.record(category: "SafetyTrashService", level: "warning", message: "Blocked Trash attempt on protected symlink target.")
             throw TrashError.symlinkTargetProtected(item.path)
         }
 
@@ -47,6 +54,8 @@ public final class SafetyTrashService {
             lastDeletedCount = 1
             lastFreedBytes += item.size
         } catch {
+            Self.logger.error("Trash failed: \(error.localizedDescription, privacy: .public)")
+            DiagnosticLogStore.shared.record(category: "SafetyTrashService", message: "Trash failed: \(error.localizedDescription)")
             throw TrashError.recycleFailed(item.path, error.localizedDescription)
         }
     }
@@ -74,6 +83,8 @@ public final class SafetyTrashService {
     public func recycleURLSafely(_ url: URL) async throws {
         let resolved = url.resolvingSymlinksInPath().path
         if Self.isProtectedPath(resolved) {
+            Self.logger.notice("Blocked recycleURLSafely targeting protected path")
+            DiagnosticLogStore.shared.record(category: "SafetyTrashService", level: "warning", message: "Blocked recycle attempt on protected symlink target.")
             throw TrashError.symlinkTargetProtected(url.path)
         }
 

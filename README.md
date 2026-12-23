@@ -38,7 +38,17 @@ swift build
 
 # Package Apple Silicon DMG into dist/
 ./scripts/package_dmg.sh
+
+# Run docs SEO, asset budget, and app bundle smoke checks
+bash scripts/smoke_test.sh --app build/Crucial.app
 ```
+
+## Operations & Privacy
+
+- **Privacy & Terms:** [docs/privacy.html](docs/privacy.html) (offline operation, local paths under `com.crucial.cleaner` and `~/Library/Application Support/Crucial/`, no cookies or telemetry).
+- **Rollback Runbook:** [docs/ROLLBACK.md](docs/ROLLBACK.md) (Trash recovery, DMG rollback, and reverting `main`).
+- **Site Caching Note:** GitHub Pages serves `docs/` with a fixed `Cache-Control: max-age=600` header; longer edge TTLs require placing a custom domain behind a CDN.
+- **Monitoring:** `.github/workflows/site-monitor.yml` checks live Pages URLs and Release DMG availability every 6 hours.
 
 ## License
 

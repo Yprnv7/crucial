@@ -1,10 +1,13 @@
 import Foundation
 import Observation
+import os
 
 @Observable
 @MainActor
 public final class SystemMaintenanceService {
     public static let shared = SystemMaintenanceService()
+
+    private static let logger = Logger(subsystem: "com.crucial.cleaner", category: "SystemMaintenanceService")
 
     public var tasks: [MaintenanceTaskItem] = [
         MaintenanceTaskItem(
@@ -42,89 +45,99 @@ public final class SystemMaintenanceService {
         FileScannerService.shared.refreshDiskSpace()
     }
 
+    public nonisolated static func evaluateTaskResult(
+        taskIndex: Int,
+        result: SubprocessRunner.CommandResult
+    ) -> (message: String, didFail: Bool) {
+        switch taskIndex {
+        case 0:
+            if result.exitCode == 0 {
+                let msg = result.stdout.localizedStandardContains("Thinned")
+                    ? "APFS local snapshots thinned."
+                    : "No eligible Time Machine local snapshots to thin."
+                return (msg, false)
+            }
+            let detail = result.stderr.isEmpty ? result.stdout : result.stderr
+            let msg = detail.isEmpty ? "tmutil failed (exit \(result.exitCode))." : "Snapshot thinning failed: \(detail)"
+            return (msg, true)
+
+        case 1:
+            if result.exitCode == 0 {
+                return ("User DNS cache flushed. System mDNSResponder reload requires admin ('sudo killall -HUP mDNSResponder').", false)
+            }
+            let detail = result.stderr.isEmpty ? "exit \(result.exitCode)" : result.stderr
+            return ("DNS cache flush failed: \(detail)", true)
+
+        case 2:
+            if result.exitCode == 0 {
+                return ("Inactive buffer pages cleared.", false)
+            }
+            let detail = result.stderr.isEmpty ? result.stdout : result.stderr
+            if detail.localizedStandardContains("Operation not permitted") {
+                return ("Requires administrator privileges. Run 'sudo purge' in Terminal.", true)
+            }
+            return ("purge failed (exit \(result.exitCode)): \(detail)", true)
+
+        case 3:
+            if result.exitCode == 0 {
+                if result.stdout.localizedStandardContains("Indexing enabled") {
+                    return ("Spotlight indexing verified active.", false)
+                }
+                if result.stdout.localizedStandardContains("Indexing disabled") {
+                    return ("Spotlight indexing is disabled on /.", false)
+                }
+                return (result.stdout.isEmpty ? "Spotlight status checked." : result.stdout, false)
+            }
+            let detail = result.stderr.isEmpty ? "exit \(result.exitCode)" : result.stderr
+            return ("Spotlight check failed: \(detail)", true)
+
+        default:
+            return ("Unknown maintenance task.", true)
+        }
+    }
+
     public func executeTask(at index: Int) async {
         guard tasks.indices.contains(index) else { return }
         tasks[index].isExecuting = true
         tasks[index].didFail = false
         tasks[index].resultMessage = nil
 
+        let result: SubprocessRunner.CommandResult
         switch index {
         case 0:
-            let result = await SubprocessRunner.runWithStatus(
+            result = await SubprocessRunner.runWithStatus(
                 executable: "/usr/bin/tmutil",
                 arguments: ["thinlocalsnapshots", "/", "10000000000", "4"]
             )
-            if result.exitCode == 0 {
-                tasks[index].resultMessage = result.stdout.localizedStandardContains("Thinned")
-                    ? "APFS local snapshots thinned."
-                    : "No eligible Time Machine local snapshots to thin."
-                tasks[index].isCompleted = true
-            } else {
-                let detail = result.stderr.isEmpty ? result.stdout : result.stderr
-                tasks[index].resultMessage = detail.isEmpty
-                    ? "tmutil failed (exit \(result.exitCode))."
-                    : "Snapshot thinning failed: \(detail)"
-                tasks[index].didFail = true
-                tasks[index].isCompleted = false
-            }
-
         case 1:
-            let result = await SubprocessRunner.runWithStatus(
+            result = await SubprocessRunner.runWithStatus(
                 executable: "/usr/bin/dscacheutil",
                 arguments: ["-flushcache"]
             )
-            if result.exitCode == 0 {
-                tasks[index].resultMessage = "User DNS cache flushed. System mDNSResponder reload requires admin ('sudo killall -HUP mDNSResponder')."
-                tasks[index].isCompleted = true
-            } else {
-                let detail = result.stderr.isEmpty ? "exit \(result.exitCode)" : result.stderr
-                tasks[index].resultMessage = "DNS cache flush failed: \(detail)"
-                tasks[index].didFail = true
-                tasks[index].isCompleted = false
-            }
-
         case 2:
-            let result = await SubprocessRunner.runWithStatus(
+            result = await SubprocessRunner.runWithStatus(
                 executable: "/usr/sbin/purge",
                 arguments: []
             )
-            if result.exitCode == 0 {
-                tasks[index].resultMessage = "Inactive buffer pages cleared."
-                tasks[index].isCompleted = true
-            } else {
-                let detail = result.stderr.isEmpty ? result.stdout : result.stderr
-                if detail.localizedStandardContains("Operation not permitted") {
-                    tasks[index].resultMessage = "Requires administrator privileges. Run 'sudo purge' in Terminal."
-                } else {
-                    tasks[index].resultMessage = "purge failed (exit \(result.exitCode)): \(detail)"
-                }
-                tasks[index].didFail = true
-                tasks[index].isCompleted = false
-            }
-
         case 3:
-            let result = await SubprocessRunner.runWithStatus(
+            result = await SubprocessRunner.runWithStatus(
                 executable: "/usr/bin/mdutil",
                 arguments: ["-s", "/"]
             )
-            if result.exitCode == 0 {
-                if result.stdout.localizedStandardContains("Indexing enabled") {
-                    tasks[index].resultMessage = "Spotlight indexing verified active."
-                } else if result.stdout.localizedStandardContains("Indexing disabled") {
-                    tasks[index].resultMessage = "Spotlight indexing is disabled on /."
-                } else {
-                    tasks[index].resultMessage = result.stdout.isEmpty ? "Spotlight status checked." : result.stdout
-                }
-                tasks[index].isCompleted = true
-            } else {
-                let detail = result.stderr.isEmpty ? "exit \(result.exitCode)" : result.stderr
-                tasks[index].resultMessage = "Spotlight check failed: \(detail)"
-                tasks[index].didFail = true
-                tasks[index].isCompleted = false
-            }
-
         default:
-            break
+            tasks[index].isExecuting = false
+            return
+        }
+
+        let outcome = Self.evaluateTaskResult(taskIndex: index, result: result)
+        tasks[index].resultMessage = outcome.message
+        tasks[index].didFail = outcome.didFail
+        tasks[index].isCompleted = !outcome.didFail
+        if outcome.didFail {
+            Self.logger.error("Maintenance task \(index) failed: \(outcome.message, privacy: .public)")
+            DiagnosticLogStore.shared.record(category: "SystemMaintenanceService", message: outcome.message)
+        } else {
+            Self.logger.info("Maintenance task \(index) completed")
         }
 
         tasks[index].isExecuting = false

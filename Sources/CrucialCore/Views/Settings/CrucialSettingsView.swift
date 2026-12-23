@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Standard macOS Preferences / Settings window opened via Cmd-Comma.
@@ -5,6 +6,7 @@ public struct CrucialSettingsView: View {
     @Environment(PermissionsService.self) private var permissions
     @Environment(LocalLLMService.self) private var llm
     @Environment(SafetyTrashService.self) private var trashService
+    @State private var copiedDiagnostics = false
 
     public init() {}
 
@@ -54,6 +56,26 @@ public struct CrucialSettingsView: View {
                         trashService.openTrash()
                     }
                 }
+
+                Section("Local Diagnostics") {
+                    LabeledContent("Recorded Events") {
+                        Text("\(DiagnosticLogStore.shared.entries.count) in memory")
+                            .monospacedDigit()
+                            .foregroundStyle(CrucialTheme.textSecondary)
+                    }
+                    HStack {
+                        Button(copiedDiagnostics ? "Copied Diagnostics" : "Copy Diagnostics") {
+                            let report = DiagnosticLogStore.shared.exportText()
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(report, forType: .string)
+                            copiedDiagnostics = true
+                        }
+                        Button("Clear Log") {
+                            DiagnosticLogStore.shared.clear()
+                            copiedDiagnostics = false
+                        }
+                    }
+                }
             }
             .formStyle(.grouped)
             .tabItem {
@@ -99,7 +121,7 @@ public struct CrucialSettingsView: View {
                 Label("Assistant", systemImage: "cpu")
             }
         }
-        .frame(width: 520, height: 340)
+        .frame(width: 520, height: 420)
         .onAppear {
             permissions.checkPermissions()
             llm.checkModelStatus()

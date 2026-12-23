@@ -35,6 +35,7 @@ function initNavigationDrawer() {
 function initWorkspaceTabs() {
     const tabButtons = Array.from(document.querySelectorAll("[data-workspace-tab]"));
     const previewImg = document.getElementById("workspace-preview-image");
+    const previewSource = document.getElementById("workspace-preview-source");
     const previewTitle = document.getElementById("workspace-preview-title");
     const previewDesc = document.getElementById("workspace-preview-desc");
     const previewChecks = document.getElementById("workspace-preview-checks");
@@ -111,6 +112,9 @@ function initWorkspaceTabs() {
         });
 
         previewImg.src = spec.image;
+        if (previewSource) {
+            previewSource.srcset = spec.image.replace(/\.png$/, ".webp");
+        }
         previewImg.alt = spec.alt;
         previewTitle.textContent = spec.title;
         previewDesc.textContent = spec.desc;
