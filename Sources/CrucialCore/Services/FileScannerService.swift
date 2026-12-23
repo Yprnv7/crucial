@@ -1,10 +1,14 @@
 import Foundation
 import Observation
+import os
 
 @Observable
 @MainActor
 public final class FileScannerService {
     public static let shared = FileScannerService()
+
+    private static let logger = Logger(subsystem: "com.crucial.cleaner", category: "FileScannerService")
+    private static let signposter = OSSignposter(logger: logger)
 
     public var isScanning: Bool = false
     public var scanProgressMessage: String = ""
@@ -32,11 +36,16 @@ public final class FileScannerService {
         if let values = try? home.resourceValues(forKeys: [
             .volumeNameKey,
             .volumeTotalCapacityKey,
-            .volumeAvailableCapacityForImportantUsageKey
+            .volumeAvailableCapacityKey
         ]) {
             let name = values.volumeName ?? "Macintosh HD"
             let total = Int64(values.volumeTotalCapacity ?? 0)
-            let free = values.volumeAvailableCapacityForImportantUsage ?? 0
+            let free: Int64
+            if let avail = values.volumeAvailableCapacity, avail > 0 {
+                free = Int64(avail)
+            } else {
+                free = (try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? 0
+            }
             hardwareInfo = DiskHardwareInfo(
                 volumeName: name,
                 fileSystem: hardwareInfo.fileSystem,
@@ -147,6 +156,7 @@ public final class FileScannerService {
         totalCleanableBytes = 0
 
         let home = URL.homeDirectory
+        let interval = Self.signposter.beginInterval("QuickCleanScan")
         let scanTask = Task.detached(priority: .utility) { () -> ([JunkCategory: [FileItem]], DiskHardwareInfo) in
             let items = Self.crawlCleanableCategories(home: home)
             let hw = await Self.measureHardwareAndVolumeInfo(home: home, scannedItems: items)
@@ -155,6 +165,7 @@ public final class FileScannerService {
         activeScanTask = Task { _ = await scanTask.value }
 
         let (found, measuredHW) = await scanTask.value
+        Self.signposter.endInterval("QuickCleanScan", interval)
         guard !Task.isCancelled else { return }
 
         itemsByCategory = found
@@ -163,6 +174,8 @@ public final class FileScannerService {
         isScanning = false
         let formatted = ByteCountFormatter.string(fromByteCount: totalCleanableBytes, countStyle: .file)
         scanProgressMessage = "Scan complete: \(formatted) cleanable."
+        let totalItems = found.values.reduce(0) { $0 + $1.count }
+        Self.logger.info("Quick clean scan finished: \(totalItems) items, \(self.totalCleanableBytes) bytes selected")
     }
 
     private nonisolated static func measureHardwareAndVolumeInfo(
@@ -172,11 +185,16 @@ public final class FileScannerService {
         let values = try? home.resourceValues(forKeys: [
             .volumeNameKey,
             .volumeTotalCapacityKey,
-            .volumeAvailableCapacityForImportantUsageKey
+            .volumeAvailableCapacityKey
         ])
 
         let totalBytes = Int64(values?.volumeTotalCapacity ?? 0)
-        let freeBytes = values?.volumeAvailableCapacityForImportantUsage ?? 0
+        let freeBytes: Int64
+        if let avail = values?.volumeAvailableCapacity, avail > 0 {
+            freeBytes = Int64(avail)
+        } else {
+            freeBytes = (try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? 0
+        }
         var volumeName = values?.volumeName ?? "Macintosh HD"
         var fileSystem = "APFS"
         var smartStatus = "Verified"
@@ -254,6 +272,13 @@ public final class FileScannerService {
         }
 
         // 2. User Caches (~/Library/Caches)
+        // Avoid auto-selecting Apple system daemon caches, active browsers, or dev/toolchain caches (such as Playwright/Astryx/Homebrew).
+        let protectedCachePrefixes = ["com.apple.", "geoservices", "com.google.antigravity", "com.google.geminimacos", "com.crucial."]
+        let protectedCacheNames: Set<String> = [
+            "ms-playwright", "astryx", "homebrew", "go-build", "node-gyp", "pip", "uv",
+            "dia", "chromium", "google", "safari", "firefox", "arc", "com.spotify.client"
+        ]
+        let sevenDaysAgo = Date().addingTimeInterval(-7 * 86_400)
         let userCaches = home.appending(path: "Library/Caches")
         if FileManager.default.fileExists(atPath: userCaches.path),
            let cacheFolders = try? FileManager.default.contentsOfDirectory(
@@ -265,6 +290,10 @@ public final class FileScannerService {
                 let size = FileSystemSizer.size(at: cacheURL)
                 if size > 5_000_000 {
                     let modDate = (try? cacheURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                    let lowerName = cacheURL.lastPathComponent.lowercased()
+                    let isProtectedOrActive = protectedCacheNames.contains(lowerName)
+                        || protectedCachePrefixes.contains(where: { lowerName.hasPrefix($0) })
+                        || (modDate.map { $0 > sevenDaysAgo } ?? true)
                     let assessment = VitalityEngine.shared.assess(url: cacheURL, size: size, isDirectory: true)
                     let item = FileItem(
                         url: cacheURL,
@@ -274,7 +303,7 @@ public final class FileScannerService {
                         modificationDate: modDate,
                         category: .systemCache,
                         assessment: assessment,
-                        isSelected: true
+                        isSelected: !isProtectedOrActive && assessment.level == .safeToDelete
                     )
                     foundItems[.systemCache, default: []].append(item)
                 }
@@ -357,7 +386,8 @@ public final class FileScannerService {
             }
         }
 
-        // 6. Orphaned Application Support
+        // 6. Orphaned Application Support (conservative check against all app dirs, bundle names, and macOS/vendor exclusions)
+        let installedNames = VitalityEngine.installedApplicationNamesLowercased()
         let appSupport = home.appending(path: "Library/Application Support")
         if FileManager.default.fileExists(atPath: appSupport.path),
            let folders = try? FileManager.default.contentsOfDirectory(
@@ -367,27 +397,22 @@ public final class FileScannerService {
             for folder in folders {
                 if Task.isCancelled { return foundItems }
                 let name = folder.lastPathComponent
-                if name.lowercased().contains("apple") || name.hasPrefix(".") || name == "Dock" || name == "Finder" {
+                if VitalityEngine.isSupportFolderProtectedOrInstalled(name, installedNames: installedNames) {
                     continue
                 }
-                let appPath1 = "/Applications/\(name).app"
-                let appPath2 = "/System/Applications/\(name).app"
-                let installed = FileManager.default.fileExists(atPath: appPath1) || FileManager.default.fileExists(atPath: appPath2)
-                if !installed {
-                    let size = FileSystemSizer.size(at: folder)
-                    if size > 500_000 {
-                        let assessment = VitalityEngine.shared.assess(url: folder, size: size, isDirectory: true)
-                        let item = FileItem(
-                            url: folder,
-                            name: "Orphan: \(name)",
-                            size: size,
-                            isDirectory: true,
-                            category: .appResidue,
-                            assessment: assessment,
-                            isSelected: true
-                        )
-                        foundItems[.appResidue, default: []].append(item)
-                    }
+                let size = FileSystemSizer.size(at: folder)
+                if size > 500_000 {
+                    let assessment = VitalityEngine.shared.assess(url: folder, size: size, isDirectory: true)
+                    let item = FileItem(
+                        url: folder,
+                        name: "Orphan: \(name)",
+                        size: size,
+                        isDirectory: true,
+                        category: .appResidue,
+                        assessment: assessment,
+                        isSelected: false
+                    )
+                    foundItems[.appResidue, default: []].append(item)
                 }
             }
         }

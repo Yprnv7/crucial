@@ -26,7 +26,7 @@ public struct CrucialMenuBarView: View {
             Divider()
 
             metricRow(
-                label: "CPU Load",
+                label: "App CPU",
                 value: "\(monitor.cpuPercent.formatted(.number.precision(.fractionLength(1))))%"
             )
             metricRow(

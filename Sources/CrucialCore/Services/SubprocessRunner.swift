@@ -5,10 +5,23 @@ import os
 public enum SubprocessRunner: Sendable {
     private static let logger = Logger(subsystem: "com.crucial.cleaner", category: "SubprocessRunner")
 
-    public nonisolated static func run(executable: String, arguments: [String]) async -> String {
+    public struct CommandResult: Sendable {
+        public let stdout: String
+        public let stderr: String
+        public let exitCode: Int32
+
+        public init(stdout: String, stderr: String, exitCode: Int32) {
+            self.stdout = stdout
+            self.stderr = stderr
+            self.exitCode = exitCode
+        }
+    }
+
+    public nonisolated static func runWithStatus(executable: String, arguments: [String]) async -> CommandResult {
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             logger.error("Executable missing at path: \(executable, privacy: .public)")
-            return ""
+            DiagnosticLogStore.recordAsync(category: "SubprocessRunner", message: "Executable missing at path: \(executable)")
+            return CommandResult(stdout: "", stderr: "Executable missing at path: \(executable)", exitCode: -1)
         }
 
         return await withCheckedContinuation { continuation in
@@ -22,24 +35,48 @@ public enum SubprocessRunner: Sendable {
             process.standardError = stderrPipe
 
             let resumed = OSAllocatedUnfairLock(initialState: false)
-            let buffer = OSAllocatedUnfairLock(initialState: Data())
+            let outBuffer = OSAllocatedUnfairLock(initialState: Data())
+            let errBuffer = OSAllocatedUnfairLock(initialState: Data())
 
             stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
                 let chunk = handle.availableData
                 if chunk.isEmpty {
                     handle.readabilityHandler = nil
                 } else {
-                    buffer.withLock { $0.append(chunk) }
+                    outBuffer.withLock { $0.append(chunk) }
                 }
             }
 
-            process.terminationHandler = { _ in
+            stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                } else {
+                    errBuffer.withLock { $0.append(chunk) }
+                }
+            }
+
+            process.terminationHandler = { proc in
                 stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                let remaining = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                let data = buffer.withLock { stored -> Data in
+                stderrPipe.fileHandleForReading.readabilityHandler = nil
+                let remOut = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                let remErr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                let outData = outBuffer.withLock { stored -> Data in
                     var combined = stored
-                    combined.append(remaining)
+                    combined.append(remOut)
                     return combined
+                }
+                let errData = errBuffer.withLock { stored -> Data in
+                    var combined = stored
+                    combined.append(remErr)
+                    return combined
+                }
+                let stdout = String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let stderr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if proc.terminationStatus != 0 {
+                    let snippet = String(stderr.prefix(240))
+                    logger.error("Command failed (\(proc.terminationStatus)): \(executable, privacy: .public) \(snippet, privacy: .public)")
+                    DiagnosticLogStore.recordAsync(category: "SubprocessRunner", message: "Command failed (\(proc.terminationStatus)): \(URL(fileURLWithPath: executable).lastPathComponent) \(snippet)")
                 }
                 let alreadyResumed = resumed.withLock { state -> Bool in
                     if state { return true }
@@ -47,9 +84,7 @@ public enum SubprocessRunner: Sendable {
                     return false
                 }
                 if !alreadyResumed {
-                    let output = String(data: data, encoding: .utf8)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    continuation.resume(returning: output)
+                    continuation.resume(returning: CommandResult(stdout: stdout, stderr: stderr, exitCode: proc.terminationStatus))
                 }
             }
 
@@ -57,17 +92,23 @@ public enum SubprocessRunner: Sendable {
                 try process.run()
             } catch {
                 stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                stderrPipe.fileHandleForReading.readabilityHandler = nil
                 logger.error("Failed to launch \(executable, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                DiagnosticLogStore.recordAsync(category: "SubprocessRunner", message: "Failed to launch \(URL(fileURLWithPath: executable).lastPathComponent): \(error.localizedDescription)")
                 let alreadyResumed = resumed.withLock { state -> Bool in
                     if state { return true }
                     state = true
                     return false
                 }
                 if !alreadyResumed {
-                    continuation.resume(returning: "")
+                    continuation.resume(returning: CommandResult(stdout: "", stderr: error.localizedDescription, exitCode: -1))
                 }
             }
         }
+    }
+
+    public nonisolated static func run(executable: String, arguments: [String]) async -> String {
+        await runWithStatus(executable: executable, arguments: arguments).stdout
     }
 
     public nonisolated static func runData(executable: String, arguments: [String]) async -> Data {
@@ -146,10 +187,12 @@ public enum SubprocessRunner: Sendable {
             process.arguments = arguments
 
             let stdoutPipe = Pipe()
+            let stderrPipe = Pipe()
             process.standardOutput = stdoutPipe
-            process.standardError = Pipe()
+            process.standardError = stderrPipe
 
             let resumed = OSAllocatedUnfairLock(initialState: false)
+            let errBuffer = OSAllocatedUnfairLock(initialState: Data())
 
             stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
                 let data = handle.availableData
@@ -160,11 +203,33 @@ public enum SubprocessRunner: Sendable {
                 }
             }
 
+            stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty {
+                    handle.readabilityHandler = nil
+                } else {
+                    errBuffer.withLock { $0.append(data) }
+                }
+            }
+
             process.terminationHandler = { proc in
                 stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                stderrPipe.fileHandleForReading.readabilityHandler = nil
                 let trailing = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
                 if !trailing.isEmpty, let text = String(data: trailing, encoding: .utf8), !text.isEmpty {
                     onChunk(text)
+                }
+                let remErr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                let errData = errBuffer.withLock { stored -> Data in
+                    var combined = stored
+                    combined.append(remErr)
+                    return combined
+                }
+                if proc.terminationStatus != 0 {
+                    let stderr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let snippet = String(stderr.prefix(240))
+                    logger.error("Streaming command failed (\(proc.terminationStatus)): \(executable, privacy: .public) \(snippet, privacy: .public)")
+                    DiagnosticLogStore.recordAsync(category: "SubprocessRunner", message: "Streaming command failed (\(proc.terminationStatus)): \(URL(fileURLWithPath: executable).lastPathComponent) \(snippet)")
                 }
                 let alreadyResumed = resumed.withLock { state -> Bool in
                     if state { return true }
@@ -180,6 +245,9 @@ public enum SubprocessRunner: Sendable {
                 try process.run()
             } catch {
                 stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                stderrPipe.fileHandleForReading.readabilityHandler = nil
+                logger.error("Failed to launch streaming command \(executable, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                DiagnosticLogStore.recordAsync(category: "SubprocessRunner", message: "Failed to launch streaming command \(URL(fileURLWithPath: executable).lastPathComponent): \(error.localizedDescription)")
                 let alreadyResumed = resumed.withLock { state -> Bool in
                     if state { return true }
                     state = true

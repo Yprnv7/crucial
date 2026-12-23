@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://yprnv7.github.io/crucial/sitemap.xml

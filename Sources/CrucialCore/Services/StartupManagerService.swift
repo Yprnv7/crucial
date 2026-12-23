@@ -1,10 +1,13 @@
 import Foundation
 import Observation
+import os
 
 @Observable
 @MainActor
 public final class StartupManagerService {
     public static let shared = StartupManagerService()
+
+    private static let logger = Logger(subsystem: "com.crucial.cleaner", category: "StartupManagerService")
 
     public var items: [StartupItemInfo] = []
     public var isScanning: Bool = false
@@ -85,20 +88,59 @@ public final class StartupManagerService {
         )
     }
 
+    /// Computes the enabled or disabled plist URL safely by modifying only a trailing `.disabled` suffix.
+    public nonisolated static func toggledPlistURL(for currentURL: URL, isEnabled: Bool) -> URL {
+        let currentPath = currentURL.path
+        if isEnabled {
+            return currentPath.hasSuffix(".disabled")
+                ? currentURL
+                : URL(fileURLWithPath: currentPath + ".disabled")
+        }
+        let suffix = ".disabled"
+        let stripped = currentPath.hasSuffix(suffix)
+            ? String(currentPath.dropLast(suffix.count))
+            : currentPath
+        return URL(fileURLWithPath: stripped)
+    }
+
     public func toggleItem(_ item: StartupItemInfo) {
         let currentPath = item.plistURL.path
-        let newURL = item.isEnabled
-            ? URL(fileURLWithPath: currentPath + ".disabled")
-            : URL(fileURLWithPath: currentPath.replacing(".disabled", with: ""))
+        let newURL = Self.toggledPlistURL(for: item.plistURL, isEnabled: item.isEnabled)
+        let domainTarget = item.isSystemLevel ? "system" : "gui/\(getuid())"
 
-        do {
-            try FileManager.default.moveItem(at: item.plistURL, to: newURL)
-            lastErrorMessage = nil
-            Task {
-                await scanStartupItems()
+        Task {
+            if item.isEnabled && !item.isSystemLevel {
+                // Unload active user agent before renaming (ignore non-zero if already unloaded)
+                _ = await SubprocessRunner.runWithStatus(
+                    executable: "/bin/launchctl",
+                    arguments: ["bootout", domainTarget, currentPath]
+                )
             }
-        } catch {
-            lastErrorMessage = "Permission denied modifying '\(item.label)': \(error.localizedDescription)"
+
+            do {
+                try FileManager.default.moveItem(at: item.plistURL, to: newURL)
+                if !item.isEnabled && !item.isSystemLevel {
+                    let boot = await SubprocessRunner.runWithStatus(
+                        executable: "/bin/launchctl",
+                        arguments: ["bootstrap", domainTarget, newURL.path]
+                    )
+                    if boot.exitCode != 0 {
+                        let detail = boot.stderr.isEmpty ? "exit \(boot.exitCode)" : boot.stderr
+                        lastErrorMessage = "Enabled '\(item.label)' on disk, but launchctl bootstrap reported: \(detail)"
+                        Self.logger.error("launchctl bootstrap failed for \(item.label, privacy: .public): \(detail, privacy: .public)")
+                        DiagnosticLogStore.shared.record(category: "StartupManagerService", message: lastErrorMessage ?? "launchctl bootstrap failed")
+                    } else {
+                        lastErrorMessage = nil
+                    }
+                } else {
+                    lastErrorMessage = nil
+                }
+                await scanStartupItems()
+            } catch {
+                lastErrorMessage = "Permission denied modifying '\(item.label)': \(error.localizedDescription)"
+                Self.logger.error("Failed toggling \(item.label, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                DiagnosticLogStore.shared.record(category: "StartupManagerService", message: lastErrorMessage ?? "Toggle failed")
+            }
         }
     }
 
@@ -109,6 +151,8 @@ public final class StartupManagerService {
             lastErrorMessage = nil
         } catch {
             lastErrorMessage = "Could not move '\(item.label)' to Trash: \(error.localizedDescription)"
+            Self.logger.error("Failed trashing \(item.label, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            DiagnosticLogStore.shared.record(category: "StartupManagerService", message: lastErrorMessage ?? "Trash failed")
         }
     }
 }

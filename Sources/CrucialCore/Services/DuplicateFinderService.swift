@@ -1,11 +1,15 @@
 import CryptoKit
 import Foundation
 import Observation
+import os
 
 @Observable
 @MainActor
 public final class DuplicateFinderService {
     public static let shared = DuplicateFinderService()
+
+    private static let logger = Logger(subsystem: "com.crucial.cleaner", category: "DuplicateFinderService")
+    private static let signposter = OSSignposter(logger: logger)
 
     public var duplicateGroups: [DuplicateGroup] = []
     public var isScanning: Bool = false
@@ -22,13 +26,16 @@ public final class DuplicateFinderService {
         isScanning = true
         lastErrorMessage = nil
         progressMessage = "Grouping candidate files by exact byte size..."
+        let interval = Self.signposter.beginInterval("DuplicateScan")
 
         let result = await Task.detached(priority: .utility) { () -> ([DuplicateGroup], Int64) in
             Self.detectDuplicates(in: items)
         }.value
 
+        Self.signposter.endInterval("DuplicateScan", interval)
         duplicateGroups = result.0
         totalWastedBytes = result.1
+        Self.logger.info("Duplicate scan finished: \(result.0.count) groups, \(result.1) bytes wasted")
         isScanning = false
         progressMessage = ""
     }
@@ -130,6 +137,8 @@ public final class DuplicateFinderService {
             lastErrorMessage = nil
         } catch {
             lastErrorMessage = error.localizedDescription
+            Self.logger.error("Failed trashing duplicate: \(error.localizedDescription, privacy: .public)")
+            DiagnosticLogStore.shared.record(category: "DuplicateFinderService", message: error.localizedDescription)
         }
     }
 
@@ -154,6 +163,10 @@ public final class DuplicateFinderService {
         duplicateGroups.removeAll { $0.duplicates.isEmpty }
         recalculateWastedBytes()
         lastErrorMessage = failures.isEmpty ? nil : failures.joined(separator: "\n")
+        if !failures.isEmpty {
+            Self.logger.error("Bulk duplicate trash had \(failures.count) failures")
+            DiagnosticLogStore.shared.record(category: "DuplicateFinderService", message: "Bulk duplicate trash had \(failures.count) failures.")
+        }
     }
 
     private func recalculateWastedBytes() {

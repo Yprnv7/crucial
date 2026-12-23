@@ -27,18 +27,43 @@ if [ -f "$DIR/resources/AppIcon.icns" ]; then
     cp "$DIR/resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 fi
 
-# Copy embedded llama-cli binary
+# Copy embedded llama-cli binary and its required @rpath dylibs (preserving internal relative symlinks)
 mkdir -p "$RESOURCES_DIR/bin"
-if [ -f "$DIR/bin/llama-b12633/llama-cli" ]; then
-    cp "$DIR/bin/llama-b12633/llama-cli" "$RESOURCES_DIR/bin/llama-cli"
+LLAMA_DIR="$DIR/bin/llama-b12633"
+if [ -f "$LLAMA_DIR/llama-cli" ]; then
+    cp "$LLAMA_DIR/llama-cli" "$RESOURCES_DIR/bin/llama-cli"
     chmod +x "$RESOURCES_DIR/bin/llama-cli"
+    for lib in \
+        libllama-cli-impl.dylib \
+        libllama-server-impl.dylib \
+        libmtmd.1.dylib \
+        libllama-common.1.dylib \
+        libllama.1.dylib \
+        libggml.1.dylib \
+        libggml-cpu.1.dylib \
+        libggml-blas.1.dylib \
+        libggml-metal.1.dylib \
+        libggml-rpc.1.dylib \
+        libggml-base.1.dylib
+    do
+        src_lib="$LLAMA_DIR/$lib"
+        if [ -e "$src_lib" ]; then
+            if [ -L "$src_lib" ]; then
+                target="$(readlink "$src_lib")"
+                cp -f "$LLAMA_DIR/$target" "$RESOURCES_DIR/bin/$target"
+                chmod +x "$RESOURCES_DIR/bin/$target"
+                ln -sf "$target" "$RESOURCES_DIR/bin/$lib"
+            else
+                cp -f "$src_lib" "$RESOURCES_DIR/bin/$lib"
+                chmod +x "$RESOURCES_DIR/bin/$lib"
+            fi
+        fi
+    done
 fi
 
-# Link local model
+# Never embed external absolute symlinks inside Crucial.app (breaks codesign --verify --deep --strict).
+# Keep the optional 807 MB GGUF model outside the bundle in Application Support/Crucial/models/.
 mkdir -p "$RESOURCES_DIR/models"
-if [ -f "$DIR/models/llama-3.2-1b-instruct-q4_k_m.gguf" ]; then
-    ln -sf "$DIR/models/llama-3.2-1b-instruct-q4_k_m.gguf" "$RESOURCES_DIR/models/llama-3.2-1b-instruct-q4_k_m.gguf"
-fi
 
 # Create Info.plist
 cat << 'EOF' > "$CONTENTS_DIR/Info.plist"
@@ -86,14 +111,30 @@ EOF
 
 echo "==> Stripping quarantine attributes & code-signing Crucial.app..."
 xattr -cr "$APP_DIR" || true
-codesign --force --deep --sign - "$APP_DIR"
+# Sign bundled dylibs and helper binaries inside-out before signing the outer app bundle
+if [ -d "$RESOURCES_DIR/bin" ]; then
+    find "$RESOURCES_DIR/bin" -maxdepth 1 -type f \( -name "*.dylib" -o -name "llama-cli" \) -exec codesign --force --sign - {} \;
+fi
+codesign --force --sign - "$APP_DIR"
+codesign --verify --deep --strict "$APP_DIR"
 
 echo "==> Done! App bundle created at: $APP_DIR"
 if [ -w "/Applications" ]; then
     echo "==> Installing to /Applications/Crucial.app..."
     rm -rf "/Applications/$APP_NAME"
-    cp -R "$APP_DIR" "/Applications/$APP_NAME"
+    ditto "$APP_DIR" "/Applications/$APP_NAME"
     xattr -cr "/Applications/$APP_NAME" || true
-    codesign --force --deep --sign - "/Applications/$APP_NAME"
+    codesign --verify --deep --strict "/Applications/$APP_NAME"
+fi
+
+# Provision local GGUF model into Application Support (if present in repo checkout)
+APP_SUPPORT_MODELS="$HOME/Library/Application Support/Crucial/models"
+SRC_MODEL="$DIR/models/llama-3.2-1b-instruct-q4_k_m.gguf"
+if [ -f "$SRC_MODEL" ]; then
+    mkdir -p "$APP_SUPPORT_MODELS"
+    if [ ! -f "$APP_SUPPORT_MODELS/llama-3.2-1b-instruct-q4_k_m.gguf" ]; then
+        echo "==> Installing local Llama model to $APP_SUPPORT_MODELS..."
+        cp "$SRC_MODEL" "$APP_SUPPORT_MODELS/llama-3.2-1b-instruct-q4_k_m.gguf"
+    fi
 fi
 echo "You can run it with: open -a Crucial"

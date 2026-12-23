@@ -1,0 +1,35 @@
+name: Site and Release Monitor
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  check-live-endpoints:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify GitHub Pages and Latest Release DMG
+        run: |
+          set -euo pipefail
+          check_url() {
+            local url="$1"
+            local status
+            status="$(curl -sS -o /dev/null -w "%{http_code}" -L --max-time 20 "$url")"
+            echo "$url -> HTTP $status"
+            test "$status" -eq 200
+          }
+
+          check_url "https://yprnv7.github.io/crucial/"
+          check_url "https://yprnv7.github.io/crucial/privacy.html"
+          check_url "https://yprnv7.github.io/crucial/robots.txt"
+          check_url "https://yprnv7.github.io/crucial/sitemap.xml"
+
+          DMG_URL="https://github.com/Yprnv7/crucial/releases/download/v1.0.0/Crucial-1.0.0-arm64.dmg"
+          DMG_STATUS="$(curl -sS -I -L --max-time 20 "$DMG_URL" | awk 'toupper($1) ~ /^HTTP/ {code=$2} END {print code}')"
+          DMG_SIZE="$(curl -sS -I -L --max-time 20 "$DMG_URL" | awk 'tolower($1)=="content-length:" {len=$2} END {gsub(/\r/,"",len); print len}')"
+          echo "DMG -> HTTP $DMG_STATUS, size=${DMG_SIZE:-unknown} bytes"
+          test "$DMG_STATUS" -eq 200
+          test "${DMG_SIZE:-0}" -gt 1000000
