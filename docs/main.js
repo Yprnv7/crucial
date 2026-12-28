@@ -52,18 +52,18 @@ function initWorkspaceTabs() {
             desc: "Computes live APFS volume telemetry via diskutil and measures Developer Caches, System & User Caches, Orphaned App Residue, and Large Unused Files without blocking the UI thread.",
             checks: [
                 "Live free, total, and reclaimable capacity ring",
-                "Explicit confirmation before staging items to Trash",
-                "Symlink-safe enumeration skipping external mount targets"
+                "Explicit confirmation and async Trash staging",
+                "Symlink-safe APFS block sizing with hard-link deduplication"
             ]
         },
         uninstaller: {
             image: "screens/uninstaller.png",
             alt: "Crucial App Uninstaller showing application bundle footprint and correlated Library support files",
             title: "App Uninstaller",
-            desc: "Matches bundles in /Applications against ~/Library support directories, caches, saved states, logs, and sandboxes so every component can be reviewed prior to Trash removal.",
+            desc: "Matches bundles in /Applications strictly by bundle identifier and delimited app name against ~/Library support files, caches, saved states, and sandboxes before Trash removal.",
             checks: [
-                "Supports dragging custom .app bundles directly onto the window",
-                "Graceful NSRunningApplication termination with polling timeout",
+                "Supports dragging custom .app bundles (URL and Data providers)",
+                "Graceful NSRunningApplication termination without forced kills",
                 "Protects core macOS system applications from accidental selection"
             ]
         },
@@ -73,20 +73,20 @@ function initWorkspaceTabs() {
             title: "Storage Breakdown",
             desc: "Visualizes whole-volume allocation alongside cleanable sector proportions using Swift Charts and live filesystem measurements.",
             checks: [
-                "Measured /Applications, home media, developer cache, and free totals",
+                "Measured /Applications, all 6 Home folders, caches, and free space",
                 "Toggle between Volume Capacity and Cleanable Sectors",
-                "Direct sector navigation into category inspection views"
+                "Accessible chart labels and responsive stat layout"
             ]
         },
         maintenance: {
             image: "screens/maintenance.png",
             alt: "Crucial System Maintenance tasks including DNS cache flush, Spotlight indexing, and Time Machine snapshot thinning",
             title: "System Maintenance",
-            desc: "Wraps documented macOS system tools (tmutil, dscacheutil, purge, mdutil) through an asynchronous subprocess runner with status logging per task.",
+            desc: "Wraps documented macOS system tools (tmutil, dscacheutil, purge, mdutil) through a timeout-safe asynchronous subprocess runner with status output per task.",
             checks: [
                 "Thin local Time Machine APFS snapshots cleanly",
-                "Flush macOS DNS resolver and mDNSResponder caches",
-                "Surfaces command output directly inside each task row"
+                "Flush user DNS resolver cache; notes sudo command for mDNSResponder",
+                "Confirmation dialog and honest permission error messages"
             ]
         },
         assistant: {
@@ -95,8 +95,8 @@ function initWorkspaceTabs() {
             title: "Local Crucial Assistant",
             desc: "Combines the deterministic VitalityEngine safety rules with optional on-device Llama 3.2 1B Q4 inference to answer file questions completely offline.",
             checks: [
-                "Dynamic discovery of llama-cli and GGUF weights with deterministic fallback",
-                "Shows matching local files and executable actions in-thread",
+                "Cached runtime self-check with deterministic rule fallback",
+                "Prompt-injection token sanitization and bounded history",
                 "Zero outbound telemetry or external network API keys"
             ]
         }

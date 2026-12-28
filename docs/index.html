@@ -94,7 +94,7 @@
                     <div class="hero-spec-list">
                         <div>
                             <div class="spec-label">RELEASE BINARY</div>
-                            <div class="spec-value">3.7 MB Mach-O</div>
+                            <div class="spec-value">4.1 MB Mach-O</div>
                         </div>
                         <div>
                             <div class="spec-label">RUNTIME</div>
@@ -139,7 +139,7 @@
                         <h2 class="section-title">Built around verifiable filesystem boundaries.</h2>
                     </div>
                     <p class="section-subcopy">
-                        Every scan skips symlinks before sizing directories, computes full SHA-256 hashes before flagging duplicates, and isolates protected macOS system paths.
+                        Every scan skips symlinks, counts physical APFS allocated blocks with hard-link deduplication, rejects unreadable files during SHA-256 checks, and isolates protected macOS and user paths.
                     </p>
                 </div>
 
@@ -147,10 +147,10 @@
                     <aside class="ledger-note">
                         <h3>Trash-Only Enforcement</h3>
                         <p>
-                            Crucial never executes unrecoverable unlink calls. Before any file moves to Trash, SafetyTrashService resolves symbolic links and blocks protected OS directories and .git metadata.
+                            Crucial never executes unrecoverable unlink calls. Before any file moves to Trash, SafetyTrashService resolves symbolic links and blocks protected OS directories, sensitive credential stores, and .git metadata using segment-boundary matching.
                         </p>
                         <pre class="ledger-code"><code>let resolved = url.resolvingSymlinksInPath().path
-if protectedPrefixes.contains(where: { resolved.hasPrefix($0) }) {
+if Self.isProtectedPath(resolved) {
     throw TrashError.symlinkTargetProtected(url.path)
 }
 try FileManager.default.trashItem(at: url, resultingItemURL: &amp;out)</code></pre>
@@ -172,7 +172,7 @@ try FileManager.default.trashItem(at: url, resultingItemURL: &amp;out)</code></p
                             <div>
                                 <h3>3-Stage Exact Duplicate Pipeline</h3>
                                 <p>
-                                    Avoids false positives by filtering candidates first by exact byte size, second by 4 KB header and tail hashing, and third by full CryptoKit SHA-256 digest comparison.
+                                    Scans Home folders and cleanup results through exact byte size, 4 KB header and tail hashing, and full CryptoKit SHA-256 comparison, aborting immediately on any read error so partial data can never collide.
                                 </p>
                             </div>
                         </div>
@@ -274,12 +274,12 @@ try FileManager.default.trashItem(at: url, resultingItemURL: &amp;out)</code></p
                             </tr>
                             <tr>
                                 <td>Duplicate Matching</td>
-                                <td class="status-pass">Size + Header/Tail + Full SHA-256 verification</td>
+                                <td class="status-pass">Home folders + Size + Header/Tail + strict SHA-256 (read errors rejected)</td>
                                 <td class="status-muted">Filename or partial hash collisions</td>
                             </tr>
                             <tr>
                                 <td>System Integrity</td>
-                                <td class="status-pass">Read-only lock on /System, /usr, .git, and Apple system apps</td>
+                                <td class="status-pass">Segment-boundary lock on /System, /usr, ~/.ssh, Keychains, Mail, Messages, and .git</td>
                                 <td class="status-muted">Opaque privilege prompts for batch deletions</td>
                             </tr>
                             <tr>
