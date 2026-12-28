@@ -118,9 +118,17 @@ public struct AppUninstallerView: View {
             return false
         }
         provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-            guard let data = item as? Data,
-                  let url = URL(dataRepresentation: data, relativeTo: nil),
-                  url.pathExtension.lowercased() == "app" else {
+            let resolvedURL: URL?
+            if let url = item as? URL {
+                resolvedURL = url
+            } else if let nsURL = item as? NSURL {
+                resolvedURL = nsURL as URL
+            } else if let data = item as? Data {
+                resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
+            } else {
+                resolvedURL = nil
+            }
+            guard let url = resolvedURL, url.pathExtension.lowercased() == "app" else {
                 return
             }
             Task { @MainActor in

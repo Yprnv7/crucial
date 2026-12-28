@@ -3,10 +3,16 @@ import SwiftUI
 /// Single file or directory row in a category cleanup list.
 public struct CategoryItemRow: View {
     public let item: FileItem
+    public let showSelectionControl: Bool
     public let onToggleSelection: () -> Void
 
-    public init(item: FileItem, onToggleSelection: @escaping () -> Void) {
+    public init(
+        item: FileItem,
+        showSelectionControl: Bool = true,
+        onToggleSelection: @escaping () -> Void = {}
+    ) {
         self.item = item
+        self.showSelectionControl = showSelectionControl
         self.onToggleSelection = onToggleSelection
     }
 
@@ -18,7 +24,7 @@ public struct CategoryItemRow: View {
                     .foregroundStyle(CrucialTheme.vitalCrimson)
                     .frame(width: 24, height: 24)
                     .accessibilityLabel("Protected system item")
-            } else {
+            } else if showSelectionControl {
                 CrucialCheckbox(
                     isSelected: item.isSelected,
                     label: "Select \(item.name)",

@@ -74,7 +74,17 @@ public final class FileDiagnosticEngine: Sendable {
         }
 
         if p.contains("node_modules") {
-            let running = runningAppNames.contains(where: { $0.contains("node") || $0.contains("code") })
+            let running = runningAppNames.contains(where: { matchesWordToken($0, token: "node") || matchesWordToken($0, token: "code") })
+            let fm = FileManager.default
+            let installCmd: String
+            if fm.fileExists(atPath: parentDir + "/pnpm-lock.yaml") {
+                installCmd = "pnpm install"
+            } else if fm.fileExists(atPath: parentDir + "/yarn.lock") {
+                installCmd = "yarn install"
+            } else {
+                installCmd = "npm install"
+            }
+            let escapedDir = parentDir.replacingOccurrences(of: "'", with: "'\\''")
             return DetailedFileProfile(
                 name: name,
                 path: path,
@@ -96,7 +106,7 @@ public final class FileDiagnosticEngine: Sendable {
                 deletionVerdict: "Safe to Purge (When Project is Idle)",
                 immediateImpact: "Frees \(item.formattedSize) and thousands of small files without affecting tracked source code.",
                 appRelaunchImpact: "Local builds require reinstalling dependencies via npm, pnpm, or yarn.",
-                rebuildCommand: "cd \"\(parentDir)\" && npm install",
+                rebuildCommand: "cd '\(escapedDir)' && \(installCmd)",
                 vitalityRiskScore: 8,
                 bloatSeverityScore: calculateBloatScore(size: size, daysIdle: item.daysSinceLastAccess),
                 recoveryDifficultyScore: 10,
@@ -106,7 +116,7 @@ public final class FileDiagnosticEngine: Sendable {
 
         if p.contains("library/caches") {
             let appName = parseAppNameFromCache(path: path)
-            let running = !appName.isEmpty && appName != "Application" && runningAppNames.contains(where: { $0.contains(appName.lowercased()) })
+            let running = !appName.isEmpty && appName != "Application" && runningAppNames.contains(where: { matchesWordToken($0, token: appName.lowercased()) })
             return DetailedFileProfile(
                 name: name,
                 path: path,
@@ -137,7 +147,9 @@ public final class FileDiagnosticEngine: Sendable {
         }
 
         if p.contains("library/application support") {
-            let orphanName = item.name.replacing("Orphan: ", with: "")
+            let folderName = item.url.lastPathComponent
+            let protectedOrInstalled = VitalityEngine.isSupportFolderProtectedOrInstalled(folderName)
+            let displayName = item.name.replacing("Orphan: ", with: "")
             return DetailedFileProfile(
                 name: name,
                 path: path,
@@ -148,22 +160,22 @@ public final class FileDiagnosticEngine: Sendable {
                 fileCount: fileCount,
                 lastModified: modDateStr,
                 daysIdle: item.daysSinceLastAccess,
-                createdByApp: "\(orphanName) (Previously Installed Application)",
-                fileClassification: "Application Support Data & Legacy Databases",
+                createdByApp: protectedOrInstalled ? "\(displayName) (Installed or System Component)" : "\(displayName) (No Matching Installed App Found)",
+                fileClassification: "Application Support Data & Local Databases",
                 subsystemOrigin: "Application Support: Residue Audit",
-                functionalPurpose: "Retained configuration, assets, and storage containers associated with '\(orphanName)'.",
+                functionalPurpose: "Stores configuration, assets, and local databases associated with '\(displayName)'.",
                 whyItExists: "Dragging an app to Trash removes only the .app bundle while leaving its ~/Library support folder behind.",
-                activeProcessDependency: "None. No matching bundle found in /Applications.",
-                isProcessRunning: false,
-                canBeDeleted: true,
-                deletionVerdict: "High Priority Cleanup: Orphaned App Residue",
-                immediateImpact: "Moves \(item.formattedSize) of unused support files to Trash.",
-                appRelaunchImpact: "None when the parent application has already been removed.",
+                activeProcessDependency: protectedOrInstalled ? "Matches an installed application or protected vendor folder." : "No matching top-level bundle found in /Applications.",
+                isProcessRunning: protectedOrInstalled,
+                canBeDeleted: !protectedOrInstalled,
+                deletionVerdict: protectedOrInstalled ? "Caution: Active Application Support Data" : "Review Before Cleaning: Possible Orphaned Residue",
+                immediateImpact: "Moves \(item.formattedSize) of support files to Trash.",
+                appRelaunchImpact: protectedOrInstalled ? "Removing this can reset settings or local data for the installed app." : "Minimal impact if the parent app has been uninstalled.",
                 rebuildCommand: nil,
-                vitalityRiskScore: 3,
-                bloatSeverityScore: 92,
-                recoveryDifficultyScore: 0,
-                safetyConfidencePercent: 99
+                vitalityRiskScore: protectedOrInstalled ? 65 : 35,
+                bloatSeverityScore: protectedOrInstalled ? 35 : 85,
+                recoveryDifficultyScore: protectedOrInstalled ? 75 : 20,
+                safetyConfidencePercent: protectedOrInstalled ? 40 : 82
             )
         }
 
@@ -176,7 +188,7 @@ public final class FileDiagnosticEngine: Sendable {
                 formattedSize: item.formattedSize,
                 exactBytes: size,
                 isDirectory: isDir,
-                fileCount: 1,
+                fileCount: fileCount,
                 lastModified: modDateStr,
                 daysIdle: item.daysSinceLastAccess,
                 createdByApp: "Web Browser / macOS Downloader",
@@ -233,6 +245,14 @@ public final class FileDiagnosticEngine: Sendable {
         let sizeScore = min(60.0, gb * 30.0)
         let ageScore = min(40.0, Double(daysIdle) * 1.2)
         return Int(min(100.0, sizeScore + ageScore))
+    }
+
+    private func matchesWordToken(_ text: String, token: String) -> Bool {
+        let lower = text.lowercased()
+        let t = token.lowercased()
+        guard t.count >= 3 else { return false }
+        let words = lower.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        return lower == t || words.contains(t)
     }
 
     private func parseAppNameFromCache(path: String) -> String {

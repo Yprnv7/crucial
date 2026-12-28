@@ -77,10 +77,13 @@ public struct AssistantView: View {
                 Text(
                     llm.isModelReady
                         ? "Offline mode active (Llama 3.2 1B Q4 + Vitality rule engine)"
-                        : "Offline deterministic Vitality rule engine active"
+                        : (llm.lastErrorMessage != nil
+                            ? "Runtime error (falling back to rule engine): \(llm.lastErrorMessage ?? "")"
+                            : "Offline deterministic Vitality rule engine active")
                 )
                 .font(.caption)
-                .foregroundStyle(CrucialTheme.textSecondary)
+                .foregroundStyle(llm.lastErrorMessage != nil && !llm.isModelReady ? CrucialTheme.starOchre : CrucialTheme.textSecondary)
+                .lineLimit(2)
             }
 
             Spacer()
@@ -102,7 +105,8 @@ public struct AssistantView: View {
                 HStack(spacing: CrucialSpacing.sm) {
                     ForEach(suggestedPrompts, id: \.self) { prompt in
                         Button(prompt) {
-                            chat.sendUserMessage(prompt, contextItem: navigation.selectedItem)
+                            // General suggested prompts should not silently re-diagnose a stale selected file.
+                            chat.sendUserMessage(prompt, contextItem: nil)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -118,7 +122,7 @@ public struct AssistantView: View {
                 Button("Send", action: submitDraft)
                     .buttonStyle(.borderedProminent)
                     .tint(CrucialTheme.accentInk)
-                    .disabled(draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(chat.isTyping || draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(CrucialSpacing.md)
@@ -127,8 +131,8 @@ public struct AssistantView: View {
 
     private func submitDraft() {
         let trimmed = draftMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, !chat.isTyping else { return }
         draftMessage = ""
-        chat.sendUserMessage(trimmed, contextItem: navigation.selectedItem)
+        chat.sendUserMessage(trimmed, contextItem: nil)
     }
 }

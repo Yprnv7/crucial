@@ -134,7 +134,9 @@ public final class LocalLLMService {
             .deletingLastPathComponent()
     }
 
-    private var verifyTask: Task<Void, Never>?
+    private static let maxHistoryTurns = 16
+    private var verifyTask: Task<Bool, Never>?
+    private var verifiedFingerprint: String?
 
     private init() {
         checkModelStatus()
@@ -144,9 +146,18 @@ public final class LocalLLMService {
         conversationHistory.removeAll()
     }
 
-    public func checkModelStatus() {
-        verifyTask?.cancel()
+    private func runtimeFingerprint(binary: String, model: String) -> String {
+        let binMtime = (try? FileManager.default.attributesOfItem(atPath: binary)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let modMtime = (try? FileManager.default.attributesOfItem(atPath: model)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return "\(binary)|\(binMtime)|\(model)|\(modMtime)"
+    }
 
+    public func checkModelStatus() {
+        Task { _ = await ensureModelReady() }
+    }
+
+    /// Awaits runtime verification and caches the result so calls never race `isModelReady = false`.
+    public func ensureModelReady() async -> Bool {
         let model = modelPath
         let binary = binPath
         let hasValidModel: Bool
@@ -162,33 +173,50 @@ public final class LocalLLMService {
 
         let hasBinary = !binary.isEmpty && FileManager.default.isExecutableFile(atPath: binary)
         guard hasValidModel else {
+            verifyTask?.cancel()
+            verifyTask = nil
+            verifiedFingerprint = nil
             isBinaryReady = false
             isModelReady = false
             lastErrorMessage = nil
             statusSummary = hasBinary ? "Model Not Installed (Using Built-in Rules)" : "Using Deterministic Rule Engine"
-            return
+            return false
         }
 
         guard hasBinary else {
+            verifyTask?.cancel()
+            verifyTask = nil
+            verifiedFingerprint = nil
             isBinaryReady = false
             isModelReady = false
             lastErrorMessage = "llama-cli binary not found in app bundle or Application Support."
             statusSummary = "Binary Missing (Using Built-in Rules)"
-            return
+            return false
         }
 
-        // Optimistically show checking until llama-cli --version actually exits 0 (catches missing dylibs / exit 134).
-        isModelReady = false
+        let fp = runtimeFingerprint(binary: binary, model: model)
+        if verifiedFingerprint == fp && isModelReady && isBinaryReady {
+            return true
+        }
+
+        if let existingTask = verifyTask {
+            return await existingTask.value
+        }
+
         statusSummary = "Verifying offline runtime..."
-        verifyTask = Task { [weak self] in
-            let res = await SubprocessRunner.runWithStatus(executable: binary, arguments: ["--version"])
-            guard !Task.isCancelled, let self else { return }
+        let task = Task<Bool, Never> { [weak self] in
+            let res = await SubprocessRunner.runWithStatus(executable: binary, arguments: ["--version"], timeout: 10.0)
+            guard !Task.isCancelled, let self else { return false }
+            self.verifyTask = nil
             if res.exitCode == 0 {
+                self.verifiedFingerprint = fp
                 self.isBinaryReady = true
                 self.isModelReady = true
                 self.lastErrorMessage = nil
                 self.statusSummary = "Ready (Offline)"
+                return true
             } else {
+                self.verifiedFingerprint = nil
                 self.isBinaryReady = false
                 self.isModelReady = false
                 let detail = res.stderr.isEmpty ? "exit \(res.exitCode)" : String(res.stderr.prefix(180))
@@ -196,13 +224,16 @@ public final class LocalLLMService {
                 self.statusSummary = "Runtime Error (Using Built-in Rules)"
                 Self.logger.error("llama-cli self-check failed: \(self.lastErrorMessage ?? "", privacy: .public)")
                 DiagnosticLogStore.shared.record(category: "LocalLLMService", message: self.lastErrorMessage ?? "llama-cli self-check failed")
+                return false
             }
         }
+        verifyTask = task
+        return await task.value
     }
 
     public func streamFreeformAnswer(for query: String, onToken: @escaping @MainActor (String) -> Void) async -> String {
-        checkModelStatus()
-        guard isModelReady && FileManager.default.isExecutableFile(atPath: binPath) else {
+        let ready = await ensureModelReady()
+        guard ready && FileManager.default.isExecutableFile(atPath: binPath) else {
             let synthesized = generateBuiltInTechnicalAnswer(for: query)
             onToken(synthesized)
             return synthesized
@@ -221,24 +252,20 @@ public final class LocalLLMService {
 
         let args = llamaArguments(prompt: prompt, maxTokens: 400)
         let buffer = OSAllocatedUnfairLock(initialState: "")
-        let headerPassed = OSAllocatedUnfairLock(initialState: false)
+        let sawHeader = OSAllocatedUnfairLock(initialState: false)
 
-        let exitCode = await SubprocessRunner.stream(executable: binPath, arguments: args) { chunk in
+        let exitCode = await SubprocessRunner.stream(executable: binPath, arguments: args, timeout: 90.0) { chunk in
             let delta = buffer.withLock { acc -> String? in
                 acc += chunk
-                let alreadyPassed = headerPassed.withLock { $0 }
-                if !alreadyPassed {
-                    if let range = acc.range(of: "<|start_header_id|>assistant<|end_header_id|>", options: .backwards) {
-                        headerPassed.withLock { $0 = true }
-                        return String(acc[range.upperBound...]).replacing("Exiting...", with: "")
-                    } else if let marker = acc.range(of: "> ", options: .backwards) {
-                        headerPassed.withLock { $0 = true }
-                        return String(acc[marker.upperBound...]).replacing("Exiting...", with: "")
-                    }
-                    return nil
-                } else {
+                let marker = "<|start_header_id|>assistant<|end_header_id|>"
+                if !sawHeader.withLock({ $0 }), let range = acc.range(of: marker, options: .backwards) {
+                    sawHeader.withLock { $0 = true }
+                    return String(acc[range.upperBound...]).replacing("Exiting...", with: "")
+                }
+                if sawHeader.withLock({ $0 }) {
                     return chunk.replacing("Exiting...", with: "")
                 }
+                return chunk.replacing("Exiting...", with: "")
             }
 
             if let delta, !delta.isEmpty {
@@ -249,8 +276,9 @@ public final class LocalLLMService {
         }
 
         let finalRaw = buffer.withLock { $0 }
-        if exitCode != 0 {
+        if exitCode != 0 && exitCode != -3 {
             lastErrorMessage = "llama-cli exited with status \(exitCode). Using built-in rules."
+            verifiedFingerprint = nil
             isBinaryReady = false
             isModelReady = false
             statusSummary = "Runtime Error (Using Built-in Rules)"
@@ -262,15 +290,18 @@ public final class LocalLLMService {
 
         conversationHistory.append(ChatTurn(role: "user", content: query))
         conversationHistory.append(ChatTurn(role: "assistant", content: result))
+        if conversationHistory.count > Self.maxHistoryTurns {
+            conversationHistory.removeFirst(conversationHistory.count - Self.maxHistoryTurns)
+        }
         return result
     }
 
     public func generateDeepExplanation(for item: FileItem) async -> String {
         let profile = await FileDiagnosticEngine.shared.profile(item: item)
-        checkModelStatus()
+        let ready = await ensureModelReady()
 
         var llmInsight: String? = nil
-        if isModelReady && FileManager.default.isExecutableFile(atPath: binPath) {
+        if ready && FileManager.default.isExecutableFile(atPath: binPath) {
             isGenerating = true
             let response = await runLlamaInference(profile: profile)
             isGenerating = false
@@ -338,8 +369,6 @@ public final class LocalLLMService {
         var clean = raw
         if let range = raw.range(of: "<|start_header_id|>assistant<|end_header_id|>", options: .backwards) {
             clean = String(raw[range.upperBound...])
-        } else if let marker = raw.range(of: "> ", options: .backwards) {
-            clean = String(raw[marker.upperBound...])
         }
         return clean
             .replacing("Exiting...", with: "")

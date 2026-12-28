@@ -6,14 +6,26 @@ import Observation
 public final class CrucialChatService {
     public static let shared = CrucialChatService()
 
+    private static let maxMessages = 100
     public var messages: [ChatMessage] = []
     public var isTyping: Bool = false
+    private var activeResponseTask: Task<Void, Never>?
 
     private init() {
         loadWelcomeMessage()
     }
 
+    private func appendMessage(_ msg: ChatMessage) {
+        messages.append(msg)
+        if messages.count > Self.maxMessages {
+            messages.removeFirst(messages.count - Self.maxMessages)
+        }
+    }
+
     public func loadWelcomeMessage() {
+        activeResponseTask?.cancel()
+        activeResponseTask = nil
+        isTyping = false
         LocalLLMService.shared.clearConversationHistory()
         if messages.isEmpty {
             let welcome = ChatMessage(
@@ -26,23 +38,26 @@ public final class CrucialChatService {
                 """,
                 timestamp: .now
             )
-            messages.append(welcome)
+            appendMessage(welcome)
         }
     }
 
     public func sendUserMessage(_ text: String, contextItem: FileItem? = nil) {
+        guard !isTyping else { return }
         let userMsg = ChatMessage(
             sender: .user,
             text: text,
             timestamp: .now,
             contextItem: contextItem
         )
-        messages.append(userMsg)
+        appendMessage(userMsg)
 
         isTyping = true
-        Task {
-            await generateResponse(to: text, contextItem: contextItem)
-            isTyping = false
+        activeResponseTask = Task { [weak self] in
+            guard let self else { return }
+            await self.generateResponse(to: text, contextItem: contextItem)
+            self.isTyping = false
+            self.activeResponseTask = nil
         }
     }
 
@@ -229,36 +244,45 @@ public final class CrucialChatService {
         let scanner = FileScannerService.shared
 
         switch action {
-        case .cleanAllSafe(let size):
-            let result = scanner.cleanSelected()
-            let formatted = ByteCountFormatter.string(fromByteCount: result.bytesFreed > 0 ? result.bytesFreed : size, countStyle: .file)
-            messages.append(ChatMessage(
-                sender: .assistant,
-                text: "Moved \(result.succeeded) items (\(formatted)) safely to macOS Trash."
-            ))
+        case .cleanAllSafe:
+            Task {
+                let result = await scanner.cleanSelectedAsync()
+                let formatted = ByteCountFormatter.string(fromByteCount: result.bytesFreed, countStyle: .file)
+                let summary: String
+                if result.failed > 0 {
+                    summary = "Moved \(result.succeeded) items (\(formatted)) to macOS Trash. \(result.failed) protected or locked items were skipped."
+                } else {
+                    summary = "Moved \(result.succeeded) items (\(formatted)) safely to macOS Trash."
+                }
+                appendMessage(ChatMessage(sender: .assistant, text: summary))
+            }
 
-        case .cleanCategory(let cat, let size):
-            let result = scanner.cleanSelected(in: cat)
-            let formatted = ByteCountFormatter.string(fromByteCount: result.bytesFreed > 0 ? result.bytesFreed : size, countStyle: .file)
-            messages.append(ChatMessage(
-                sender: .assistant,
-                text: "Cleaned \(cat.rawValue): moved \(result.succeeded) items (\(formatted)) to macOS Trash."
-            ))
+        case .cleanCategory(let cat, _):
+            Task {
+                let result = await scanner.cleanSelectedAsync(in: cat)
+                let formatted = ByteCountFormatter.string(fromByteCount: result.bytesFreed, countStyle: .file)
+                let summary: String
+                if result.failed > 0 {
+                    summary = "Cleaned \(cat.rawValue): moved \(result.succeeded) items (\(formatted)) to Trash. \(result.failed) items were skipped."
+                } else {
+                    summary = "Cleaned \(cat.rawValue): moved \(result.succeeded) items (\(formatted)) to macOS Trash."
+                }
+                appendMessage(ChatMessage(sender: .assistant, text: summary))
+            }
 
         case .trashItem(let url, let name, let size):
             do {
-                let dummyAssessment = VitalityEngine.shared.assess(url: url, size: size)
-                let file = FileItem(url: url, name: name, size: size, isDirectory: false, assessment: dummyAssessment)
+                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+                let assessment = VitalityEngine.shared.assess(url: url, size: size, isDirectory: isDir)
+                let file = FileItem(url: url, name: name, size: size, isDirectory: isDir, assessment: assessment)
                 try SafetyTrashService.shared.trash(item: file)
-                for cat in scanner.itemsByCategory.keys {
-                    scanner.itemsByCategory[cat]?.removeAll { $0.url == url }
-                }
-                scanner.recalculateCleanableBytes()
-                scanner.refreshDiskSpace()
+                scanner.removeTrashedURL(url)
+                DuplicateFinderService.shared.removeTrashedURL(url)
+                SystemFileSearchService.shared.removeTrashedURL(url)
                 let formatted = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
-                messages.append(ChatMessage(sender: .assistant, text: "Moved '\(name)' (\(formatted)) to macOS Trash."))
+                appendMessage(ChatMessage(sender: .assistant, text: "Moved '\(name)' (\(formatted)) to macOS Trash."))
             } catch {
-                messages.append(ChatMessage(sender: .assistant, text: "Action blocked: \(error.localizedDescription)"))
+                appendMessage(ChatMessage(sender: .assistant, text: "Action blocked: \(error.localizedDescription)"))
             }
 
         case .navigateCategory(let cat):
@@ -281,17 +305,23 @@ public final class CrucialChatService {
     }
 
     private func extractFileSearchKeywords(from lower: String) -> [String] {
-        if lower.contains("cv") || lower.contains("resume") || lower.contains("curriculum vitae") {
+        // Ignore analytical / conversational questions so they go to the rule engine or LLM.
+        let questionStarters = ["how ", "why ", "what ", "is ", "can ", "should ", "will "]
+        if questionStarters.contains(where: { lower.hasPrefix($0) }) {
+            return []
+        }
+
+        if lower == "cv" || lower == "resume" || lower.contains("find my cv") || lower.contains("find my resume") || lower.contains("curriculum vitae") {
             return ["cv", "resume"]
         }
 
         let searchPrefixes = [
-            "show all files with ", "show files with ", "files with ", "show all ",
-            "where is ", "where are ", "where's ", "find ", "locate ", "search for ", "search ", "show me "
+            "show all files with ", "show files with ", "files with ",
+            "where is ", "where are ", "where's ", "find ", "locate ", "search for "
         ]
         for prefix in searchPrefixes {
-            if let range = lower.range(of: prefix) {
-                var term = String(lower[range.upperBound...])
+            if lower.hasPrefix(prefix) {
+                var term = String(lower.dropFirst(prefix.count))
                     .replacing("in name", with: "")
                     .trimmingCharacters(in: CharacterSet(charactersIn: " ?!.,;\"'"))
                 let stopwords = ["my ", "the ", "files", "file", "all ", "any "]
@@ -305,20 +335,10 @@ public final class CrucialChatService {
                     }
                 }
                 term = term.trimmingCharacters(in: .whitespacesAndNewlines)
-                if term.count >= 2 { return [term] }
+                if term.count >= 2 && term.count <= 48 && !term.contains("disk") && !term.contains("space") {
+                    return [term]
+                }
             }
-        }
-
-        if lower.contains("where") {
-            let terms = lower
-                .replacing("where", with: "")
-                .replacing("files", with: "")
-                .replacing("file", with: "")
-                .replacing("are", with: "")
-                .replacing("is", with: "")
-                .replacing("my", with: "")
-                .trimmingCharacters(in: CharacterSet(charactersIn: " ?!.,;\"'"))
-            if terms.count >= 2 { return [terms] }
         }
 
         return []

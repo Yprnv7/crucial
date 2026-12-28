@@ -9,9 +9,23 @@ public final class VitalityEngine: Sendable {
         "/bin",
         "/sbin",
         "/private/var",
+        "/private/etc",
+        "/dev",
         "/Library/Extensions",
         "/Library/KernelExtensions",
         "/Applications"
+    ]
+
+    private let protectedHomePrefixes: [String] = [
+        ".ssh",
+        ".gnupg",
+        ".aws",
+        ".config",
+        "Library/Keychains",
+        "Library/Mail",
+        "Library/Messages",
+        "Library/Safari",
+        "Library/Photos"
     ]
 
     private static let nonOrphanSupportFolderNames: Set<String> = [
@@ -27,7 +41,9 @@ public final class VitalityEngine: Sendable {
     public static func installedApplicationNamesLowercased() -> Set<String> {
         let appDirs = [
             URL(fileURLWithPath: "/Applications"),
+            URL(fileURLWithPath: "/Applications/Utilities"),
             URL(fileURLWithPath: "/System/Applications"),
+            URL(fileURLWithPath: "/System/Applications/Utilities"),
             URL.homeDirectory.appending(path: "Applications")
         ]
         var names: Set<String> = []
@@ -58,7 +74,7 @@ public final class VitalityEngine: Sendable {
 
     public static func isSupportFolderProtectedOrInstalled(_ folderName: String, installedNames: Set<String>? = nil) -> Bool {
         let lower = folderName.lowercased()
-        if lower.hasPrefix(".") || lower.contains("apple") || lower.hasPrefix("com.apple.") || lower.hasPrefix("default.store") {
+        if lower.hasPrefix(".") || lower == "apple" || lower.hasPrefix("apple ") || lower.hasPrefix("com.apple.") || lower.hasPrefix("default.store") {
             return true
         }
         if nonOrphanSupportFolderNames.contains(lower) {
@@ -84,15 +100,32 @@ public final class VitalityEngine: Sendable {
         let filename = url.lastPathComponent
         let ext = url.pathExtension.lowercased()
 
-        // 1. Protect critical OS paths and any symlink pointing into them
+        // 1. Protect critical OS paths and sensitive user directories using segment boundaries
         for prefix in protectedPrefixes {
-            if path.hasPrefix(prefix) || resolvedPath.hasPrefix(prefix) {
+            if path == prefix || path.hasPrefix(prefix + "/") || resolvedPath == prefix || resolvedPath.hasPrefix(prefix + "/") {
                 return VitalityAssessment(
                     level: .vital,
                     riskScore: 99,
                     category: .custom,
                     summary: "macOS Core System File or Application",
                     impact: "Essential to operating system stability or installed software. Protected from deletion.",
+                    canBeRebuilt: false,
+                    rebuildCommand: nil,
+                    aiGenerated: false
+                )
+            }
+        }
+
+        let home = URL.homeDirectory.path
+        for rel in protectedHomePrefixes {
+            let full = "\(home)/\(rel)"
+            if path == full || path.hasPrefix(full + "/") || resolvedPath == full || resolvedPath.hasPrefix(full + "/") {
+                return VitalityAssessment(
+                    level: .vital,
+                    riskScore: 99,
+                    category: .custom,
+                    summary: "Protected Credentials or Personal Store",
+                    impact: "Contains credentials, encryption keys, or irreplaceable user databases. Locked against removal.",
                     canBeRebuilt: false,
                     rebuildCommand: nil,
                     aiGenerated: false
@@ -115,8 +148,7 @@ public final class VitalityEngine: Sendable {
         }
 
         // 3. Personal Source Code & Documents
-        let home = URL.homeDirectory.path
-        if (path.hasPrefix("\(home)/Documents") || path.hasPrefix("\(home)/Desktop")) && protectedExtensions.contains(ext) {
+        if (path.hasPrefix("\(home)/Documents/") || path.hasPrefix("\(home)/Desktop/")) && protectedExtensions.contains(ext) {
             return VitalityAssessment(
                 level: .vital,
                 riskScore: 90,
@@ -184,7 +216,13 @@ public final class VitalityEngine: Sendable {
 
         // 5. System & User Application Caches
         if path.contains("/Library/Caches/") {
-            let appName = url.pathComponents.first(where: { $0.contains(".") || $0.contains("Cache") }) ?? "Application"
+            let parts = url.pathComponents
+            let appName: String
+            if let idx = parts.firstIndex(of: "Caches"), idx + 1 < parts.count {
+                appName = parts[idx + 1]
+            } else {
+                appName = "Application"
+            }
             return VitalityAssessment(
                 level: .safeToDelete,
                 riskScore: 10,

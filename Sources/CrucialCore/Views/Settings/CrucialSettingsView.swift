@@ -31,6 +31,19 @@ public struct CrucialSettingsView: View {
                         VStack(alignment: .trailing, spacing: CrucialSpacing.xs) {
                             Text("\(permissions.userAuthorizedFolders.count) custom folder(s)")
                                 .foregroundStyle(CrucialTheme.textSecondary)
+                            ForEach(permissions.userAuthorizedFolders, id: \.self) { folder in
+                                HStack(spacing: CrucialSpacing.xs) {
+                                    Text(folder.path)
+                                        .font(.caption.monospaced())
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Button("Remove") {
+                                        permissions.removeAuthorizedFolder(folder)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .controlSize(.small)
+                                }
+                            }
                             Button("Authorize Folder...") {
                                 _ = permissions.requestFolderAccess()
                             }
@@ -69,6 +82,10 @@ public struct CrucialSettingsView: View {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(report, forType: .string)
                             copiedDiagnostics = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.5))
+                                copiedDiagnostics = false
+                            }
                         }
                         Button("Clear Log") {
                             DiagnosticLogStore.shared.clear()

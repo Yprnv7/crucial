@@ -49,7 +49,15 @@ public final class StartupManagerService {
                 }
             }
         }
-        return discovered.sorted { ($0.isOrphaned ? 0 : 1) < ($1.isOrphaned ? 0 : 1) }
+        return discovered.sorted { a, b in
+            if a.isOrphaned != b.isOrphaned {
+                return a.isOrphaned
+            }
+            if a.isSystemLevel != b.isSystemLevel {
+                return !a.isSystemLevel
+            }
+            return a.label.localizedCaseInsensitiveCompare(b.label) == .orderedAscending
+        }
     }
 
     private nonisolated static func parseLaunchAgent(url: URL, isSystem: Bool) -> StartupItemInfo? {
@@ -73,8 +81,12 @@ public final class StartupManagerService {
         let program = dict["Program"] as? String ?? args?.first
 
         var isOrphaned = false
-        if let exec = program {
-            isOrphaned = !FileManager.default.fileExists(atPath: exec)
+        if let rawExec = program, !rawExec.isEmpty {
+            let expanded = NSString(string: rawExec).expandingTildeInPath
+            // Ignore bare command names resolved via PATH (e.g., "python3") so they are not falsely marked orphaned.
+            if expanded.hasPrefix("/") {
+                isOrphaned = !FileManager.default.fileExists(atPath: expanded)
+            }
         }
 
         let isEnabled = !url.path.hasSuffix(".disabled") && ((dict["Disabled"] as? Bool) != true)
@@ -145,14 +157,23 @@ public final class StartupManagerService {
     }
 
     public func trashItem(_ item: StartupItemInfo) {
-        do {
-            try FileManager.default.trashItem(at: item.plistURL, resultingItemURL: nil)
-            items.removeAll { $0.id == item.id }
-            lastErrorMessage = nil
-        } catch {
-            lastErrorMessage = "Could not move '\(item.label)' to Trash: \(error.localizedDescription)"
-            Self.logger.error("Failed trashing \(item.label, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            DiagnosticLogStore.shared.record(category: "StartupManagerService", message: lastErrorMessage ?? "Trash failed")
+        let domainTarget = item.isSystemLevel ? "system" : "gui/\(getuid())"
+        Task {
+            if !item.isSystemLevel && item.isEnabled {
+                _ = await SubprocessRunner.runWithStatus(
+                    executable: "/bin/launchctl",
+                    arguments: ["bootout", domainTarget, item.plistURL.path]
+                )
+            }
+            do {
+                try await SafetyTrashService.shared.recycleURLSafely(item.plistURL)
+                items.removeAll { $0.id == item.id }
+                lastErrorMessage = nil
+            } catch {
+                lastErrorMessage = "Could not move '\(item.label)' to Trash: \(error.localizedDescription)"
+                Self.logger.error("Failed trashing \(item.label, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                DiagnosticLogStore.shared.record(category: "StartupManagerService", message: lastErrorMessage ?? "Trash failed")
+            }
         }
     }
 }
