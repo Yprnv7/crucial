@@ -9,7 +9,9 @@ public enum FileSystemSizer: Sendable {
             .isDirectoryKey,
             .totalFileAllocatedSizeKey,
             .fileAllocatedSizeKey,
-            .fileSizeKey
+            .fileSizeKey,
+            .linkCountKey,
+            .fileResourceIdentifierKey
         ]
 
         guard let rootValues = try? url.resourceValues(forKeys: keys) else {
@@ -21,7 +23,7 @@ public enum FileSystemSizer: Sendable {
         }
 
         if rootValues.isDirectory != true {
-            return Int64(rootValues.fileSize ?? rootValues.totalFileAllocatedSize ?? 0)
+            return Int64(rootValues.totalFileAllocatedSize ?? rootValues.fileAllocatedSize ?? rootValues.fileSize ?? 0)
         }
 
         guard let enumerator = FileManager.default.enumerator(
@@ -33,6 +35,7 @@ public enum FileSystemSizer: Sendable {
         }
 
         var total: Int64 = 0
+        let seenHardLinks = NSMutableSet()
         for case let fileURL as URL in enumerator {
             if Task.isCancelled { break }
             guard let values = try? fileURL.resourceValues(forKeys: keys) else { continue }
@@ -41,7 +44,14 @@ public enum FileSystemSizer: Sendable {
                 continue
             }
             if values.isDirectory != true {
-                total += Int64(values.fileSize ?? values.totalFileAllocatedSize ?? 0)
+                // Deduplicate APFS hard links so shared inodes are counted once.
+                if (values.linkCount ?? 1) > 1, let fileID = values.fileResourceIdentifier {
+                    if seenHardLinks.contains(fileID) {
+                        continue
+                    }
+                    seenHardLinks.add(fileID)
+                }
+                total += Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0)
             }
         }
         return total

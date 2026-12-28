@@ -7,6 +7,8 @@ public struct FileDiagnosticInspectorView: View {
     @Environment(CrucialChatService.self) private var chatService
     @Environment(NavigationStore.self) private var navigation
     @Environment(FileScannerService.self) private var scanner
+    @Environment(DuplicateFinderService.self) private var duplicates
+    @Environment(SystemFileSearchService.self) private var fileSearch
 
     @State private var profile: DetailedFileProfile?
     @State private var showTrashConfirmation = false
@@ -62,7 +64,9 @@ public struct FileDiagnosticInspectorView: View {
             Button("Move to Trash (\(item.formattedSize))", role: .destructive) {
                 do {
                     try SafetyTrashService.shared.trash(item: item)
-                    scanner.refreshDiskSpace()
+                    scanner.removeTrashedURL(item.url)
+                    duplicates.removeTrashedURL(item.url)
+                    fileSearch.removeTrashedURL(item.url)
                     actionFeedback = "Moved to Trash."
                 } catch {
                     actionFeedback = error.localizedDescription

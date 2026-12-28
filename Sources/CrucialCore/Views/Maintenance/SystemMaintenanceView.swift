@@ -4,6 +4,8 @@ import SwiftUI
 public struct SystemMaintenanceView: View {
     @Environment(SystemMaintenanceService.self) private var maintenance
 
+    @State private var confirmRunAll = false
+
     public init() {}
 
     public var body: some View {
@@ -14,7 +16,7 @@ public struct SystemMaintenanceView: View {
                         .font(.headline)
                         .foregroundStyle(CrucialTheme.textPrimary)
 
-                    Text("Run documented macOS utilities with administrator confirmation where required.")
+                    Text("Runs documented macOS user utilities; tasks needing admin show Terminal commands.")
                         .font(.caption)
                         .foregroundStyle(CrucialTheme.textSecondary)
                 }
@@ -22,7 +24,7 @@ public struct SystemMaintenanceView: View {
                 Spacer()
 
                 Button("Run All Tasks") {
-                    Task { await maintenance.runAllTasks() }
+                    confirmRunAll = true
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(CrucialTheme.accentInk)
@@ -45,6 +47,18 @@ public struct SystemMaintenanceView: View {
                 .padding(CrucialSpacing.xl)
             }
             .background(CrucialTheme.canvas)
+        }
+        .confirmationDialog(
+            "Run All Maintenance Tasks?",
+            isPresented: $confirmRunAll,
+            titleVisibility: .visible
+        ) {
+            Button("Run All Tasks") {
+                Task { await maintenance.runAllTasks() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This will thin Time Machine local snapshots on /, flush user DNS cache, attempt buffer purge, and verify Spotlight status.")
         }
     }
 }

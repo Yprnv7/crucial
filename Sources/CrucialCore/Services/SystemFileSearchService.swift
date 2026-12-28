@@ -9,27 +9,43 @@ public final class SystemFileSearchService {
     public var isSearching: Bool = false
     public var searchResults: [FileItem] = []
     public var lastQuery: String = ""
+    public var spotlightStatusWarning: String?
+
+    private var searchGeneration: Int = 0
 
     private init() {}
+
+    public func removeTrashedURL(_ url: URL) {
+        searchResults.removeAll { $0.url == url }
+    }
+
+    /// Escapes a user string into a safe Spotlight `kMDItemFSName` query (immune to leading `-` flags).
+    public nonisolated static func mdfindPredicate(for query: String) -> String {
+        let escaped = query
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+            .replacingOccurrences(of: "*", with: "")
+            .replacingOccurrences(of: "?", with: "")
+        return "kMDItemFSName == '*\(escaped)*'cd"
+    }
 
     public func search(query: String, maxResults: Int = 300) async -> [FileItem] {
         let cleanQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanQuery.isEmpty else {
+            searchGeneration += 1
             searchResults = []
             lastQuery = ""
             isSearching = false
             return []
         }
 
+        searchGeneration += 1
+        let myGen = searchGeneration
         isSearching = true
         lastQuery = cleanQuery
 
-        let home = URL.homeDirectory
-        let mdfindOutput = await SubprocessRunner.run(executable: "/usr/bin/mdfind", arguments: ["-name", cleanQuery])
-
-        let results = await Task.detached(priority: .userInitiated) { () -> [FileItem] in
-            Self.processMatches(cleanQuery: cleanQuery, mdfindOutput: mdfindOutput, home: home, maxResults: maxResults)
-        }.value
+        let results = await executeQuery(cleanQuery, maxResults: maxResults)
+        guard myGen == searchGeneration else { return searchResults }
 
         searchResults = results
         isSearching = false
@@ -41,21 +57,37 @@ public final class SystemFileSearchService {
         var seenPaths: Set<String> = []
 
         for kw in keywords {
-            let items = await search(query: kw, maxResults: maxResults)
-            for item in items where !seenPaths.contains(item.path) {
-                seenPaths.insert(item.path)
+            let clean = kw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            let items = await executeQuery(clean, maxResults: maxResults)
+            for item in items where seenPaths.insert(item.path).inserted {
                 allFound.append(item)
             }
         }
 
         let primaryQuery = keywords.first?.lowercased() ?? ""
         let homeDir = URL.homeDirectory.path
-        return allFound.sorted { a, b in
+        return Array(allFound.sorted { a, b in
             let scoreA = Self.computeRelevanceScore(item: a, query: primaryQuery, homeDir: homeDir)
             let scoreB = Self.computeRelevanceScore(item: b, query: primaryQuery, homeDir: homeDir)
             if scoreA != scoreB { return scoreA > scoreB }
             return a.size > b.size
+        }.prefix(maxResults))
+    }
+
+    private func executeQuery(_ cleanQuery: String, maxResults: Int) async -> [FileItem] {
+        let home = URL.homeDirectory
+        let predicate = Self.mdfindPredicate(for: cleanQuery)
+        let mdfindRes = await SubprocessRunner.runWithStatus(executable: "/usr/bin/mdfind", arguments: [predicate], timeout: 15.0)
+        if mdfindRes.exitCode != 0 {
+            spotlightStatusWarning = "Spotlight query returned an error; showing direct Home folder matches."
+        } else {
+            spotlightStatusWarning = nil
         }
+
+        return await Task.detached(priority: .userInitiated) { () -> [FileItem] in
+            Self.processMatches(cleanQuery: cleanQuery, mdfindOutput: mdfindRes.stdout, home: home, maxResults: maxResults)
+        }.value
     }
 
     private nonisolated static func processMatches(
@@ -78,6 +110,7 @@ public final class SystemFileSearchService {
         ]
 
         for dir in targetDirs {
+            guard matchedPaths.count < maxResults else { break }
             guard let contents = try? FileManager.default.contentsOfDirectory(
                 at: dir,
                 includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey, .contentModificationDateKey],
@@ -85,30 +118,30 @@ public final class SystemFileSearchService {
             ) else { continue }
 
             for fileURL in contents {
+                if matchedPaths.count >= maxResults { break }
                 if fileURL.lastPathComponent.localizedStandardContains(cleanQuery),
-                   !seenPaths.contains(fileURL.path) {
-                    seenPaths.insert(fileURL.path)
+                   seenPaths.insert(fileURL.path).inserted {
                     matchedPaths.append(fileURL.path)
                 }
             }
         }
 
         for line in mdfindOutput.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !seenPaths.contains(trimmed) else { continue }
-            seenPaths.insert(trimmed)
-            matchedPaths.append(trimmed)
             if matchedPaths.count >= maxResults { break }
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seenPaths.insert(trimmed).inserted else { continue }
+            matchedPaths.append(trimmed)
         }
 
         var items: [FileItem] = []
         let fm = FileManager.default
         for path in matchedPaths {
+            if Task.isCancelled { break }
             let url = URL(fileURLWithPath: path)
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: path, isDirectory: &isDir) else { continue }
 
-            let size = isDir.boolValue ? fastShallowDirectorySize(at: url) : FileSystemSizer.size(at: url)
+            let size = isDir.boolValue ? fastBoundedDirectorySize(at: url, maxDepth: 2, entryLimit: 150) : FileSystemSizer.size(at: url)
             let modDate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             let category = categorizeFile(url: url)
             let assessment = VitalityEngine.shared.assess(url: url, size: size, isDirectory: isDir.boolValue)
@@ -191,18 +224,31 @@ public final class SystemFileSearchService {
         return .custom
     }
 
-    private nonisolated static func fastShallowDirectorySize(at url: URL) -> Int64 {
-        guard let contents = try? FileManager.default.contentsOfDirectory(
-            at: url,
-            includingPropertiesForKeys: [.fileSizeKey, .isSymbolicLinkKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return 0
+    private nonisolated static func fastBoundedDirectorySize(at url: URL, maxDepth: Int, entryLimit: Int) -> Int64 {
+        var remaining = entryLimit
+        func walk(_ dir: URL, depth: Int) -> Int64 {
+            guard depth <= maxDepth, remaining > 0 else { return 0 }
+            guard let contents = try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .fileSizeKey, .isSymbolicLinkKey, .isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                return 0
+            }
+            var sum: Int64 = 0
+            for child in contents {
+                guard remaining > 0 else { break }
+                remaining -= 1
+                let vals = try? child.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileSizeKey, .isSymbolicLinkKey, .isDirectoryKey])
+                if vals?.isSymbolicLink == true { continue }
+                if vals?.isDirectory == true {
+                    sum += walk(child, depth: depth + 1)
+                } else {
+                    sum += Int64(vals?.totalFileAllocatedSize ?? vals?.fileSize ?? 0)
+                }
+            }
+            return sum
         }
-        return contents.prefix(150).reduce(0) { partial, fileURL in
-            let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey])
-            if values?.isSymbolicLink == true { return partial }
-            return partial + Int64(values?.fileSize ?? 0)
-        }
+        return walk(url, depth: 0)
     }
 }

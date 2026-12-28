@@ -37,6 +37,7 @@ public final class SystemMaintenanceService {
     private init() {}
 
     public func runAllTasks() async {
+        guard !isRunningAll else { return }
         isRunningAll = true
         for idx in tasks.indices {
             await executeTask(at: idx)

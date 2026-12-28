@@ -16,7 +16,7 @@ public final class FileScannerService {
     public var totalCleanableBytes: Int64 = 0
     public var hardwareInfo: DiskHardwareInfo = DiskHardwareInfo()
 
-    private var activeScanTask: Task<Void, Never>?
+    private var activeScanTask: Task<([JunkCategory: [FileItem]], DiskHardwareInfo), Never>?
 
     private init() {
         refreshDiskSpace()
@@ -123,6 +123,14 @@ public final class FileScannerService {
         return (count, bytes)
     }
 
+    public func removeTrashedURL(_ url: URL) {
+        for cat in itemsByCategory.keys {
+            itemsByCategory[cat]?.removeAll { $0.url == url }
+        }
+        recalculateCleanableBytes()
+        refreshDiskSpace()
+    }
+
     public func cleanSelected(in category: JunkCategory? = nil) -> (succeeded: Int, failed: Int, bytesFreed: Int64) {
         var itemsToTrash: [FileItem] = []
 
@@ -148,6 +156,36 @@ public final class FileScannerService {
         return result
     }
 
+    public func cleanSelectedAsync(in category: JunkCategory? = nil) async -> (succeeded: Int, failed: Int, bytesFreed: Int64) {
+        var itemsToTrash: [FileItem] = []
+
+        if let category {
+            if let items = itemsByCategory[category] {
+                itemsToTrash = items.filter { $0.isSelected && $0.assessment.level != .vital }
+            }
+        } else {
+            for items in itemsByCategory.values {
+                itemsToTrash.append(contentsOf: items.filter { $0.isSelected && $0.assessment.level != .vital })
+            }
+        }
+
+        let outcome = await SafetyTrashService.shared.trashBatchAsync(items: itemsToTrash)
+        for cat in itemsByCategory.keys {
+            itemsByCategory[cat]?.removeAll { outcome.trashedIDs.contains($0.id) }
+        }
+
+        recalculateCleanableBytes()
+        refreshDiskSpace()
+        return (outcome.succeeded, outcome.failed, outcome.bytesFreed)
+    }
+
+    public func cancelScan() {
+        activeScanTask?.cancel()
+        activeScanTask = nil
+        isScanning = false
+        scanProgressMessage = "Scan cancelled."
+    }
+
     public func scanQuickCleanDashboard() async {
         activeScanTask?.cancel()
         isScanning = true
@@ -156,17 +194,22 @@ public final class FileScannerService {
         totalCleanableBytes = 0
 
         let home = URL.homeDirectory
+        let extraRoots = PermissionsService.shared.userAuthorizedFolders
         let interval = Self.signposter.beginInterval("QuickCleanScan")
         let scanTask = Task.detached(priority: .utility) { () -> ([JunkCategory: [FileItem]], DiskHardwareInfo) in
-            let items = Self.crawlCleanableCategories(home: home)
+            let items = Self.crawlCleanableCategories(home: home, extraRoots: extraRoots)
             let hw = await Self.measureHardwareAndVolumeInfo(home: home, scannedItems: items)
             return (items, hw)
         }
-        activeScanTask = Task { _ = await scanTask.value }
+        activeScanTask = scanTask
 
         let (found, measuredHW) = await scanTask.value
         Self.signposter.endInterval("QuickCleanScan", interval)
-        guard !Task.isCancelled else { return }
+        activeScanTask = nil
+        guard !Task.isCancelled else {
+            isScanning = false
+            return
+        }
 
         itemsByCategory = found
         hardwareInfo = measuredHW
@@ -222,9 +265,11 @@ public final class FileScannerService {
         }
 
         let appsBytes = FileSystemSizer.size(at: URL(fileURLWithPath: "/Applications"))
-        let downloadsBytes = FileSystemSizer.size(at: home.appending(path: "Downloads"))
-        let moviesBytes = FileSystemSizer.size(at: home.appending(path: "Movies"))
-        let musicBytes = FileSystemSizer.size(at: home.appending(path: "Music"))
+        let userMediaBytes = [
+            "Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music"
+        ].reduce(Int64(0)) { partial, folder in
+            partial + FileSystemSizer.size(at: home.appending(path: folder))
+        }
         let devBytes = (scannedItems[.devArtifacts] ?? []).reduce(0) { $0 + $1.size }
 
         return DiskHardwareInfo(
@@ -235,13 +280,14 @@ public final class FileScannerService {
             totalBytes: totalBytes,
             freeBytes: freeBytes,
             applicationsBytes: appsBytes,
-            userMediaBytes: downloadsBytes + moviesBytes + musicBytes,
+            userMediaBytes: userMediaBytes,
             developerCachesBytes: devBytes
         )
     }
 
-    private nonisolated static func crawlCleanableCategories(home: URL) -> [JunkCategory: [FileItem]] {
+    private nonisolated static func crawlCleanableCategories(home: URL, extraRoots: [URL] = []) -> [JunkCategory: [FileItem]] {
         var foundItems: [JunkCategory: [FileItem]] = [:]
+        let sevenDaysAgo = Date().addingTimeInterval(-7 * 86_400)
 
         // 1. Xcode DerivedData
         let xcodeDerivedData = home.appending(path: "Library/Developer/Xcode/DerivedData")
@@ -252,9 +298,11 @@ public final class FileScannerService {
            ) {
             for itemURL in items {
                 if Task.isCancelled { return foundItems }
+                let vals = try? itemURL.resourceValues(forKeys: [.isSymbolicLinkKey, .contentModificationDateKey])
+                if vals?.isSymbolicLink == true { continue }
                 let size = FileSystemSizer.size(at: itemURL)
                 if size > 1_000_000 {
-                    let modDate = (try? itemURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                    let modDate = vals?.contentModificationDate
                     let assessment = VitalityEngine.shared.assess(url: itemURL, size: size, isDirectory: true)
                     let item = FileItem(
                         url: itemURL,
@@ -264,7 +312,7 @@ public final class FileScannerService {
                         modificationDate: modDate,
                         category: .devArtifacts,
                         assessment: assessment,
-                        isSelected: true
+                        isSelected: assessment.level == .safeToDelete
                     )
                     foundItems[.devArtifacts, default: []].append(item)
                 }
@@ -278,7 +326,6 @@ public final class FileScannerService {
             "ms-playwright", "astryx", "homebrew", "go-build", "node-gyp", "pip", "uv",
             "dia", "chromium", "google", "safari", "firefox", "arc", "com.spotify.client"
         ]
-        let sevenDaysAgo = Date().addingTimeInterval(-7 * 86_400)
         let userCaches = home.appending(path: "Library/Caches")
         if FileManager.default.fileExists(atPath: userCaches.path),
            let cacheFolders = try? FileManager.default.contentsOfDirectory(
@@ -287,9 +334,11 @@ public final class FileScannerService {
            ) {
             for cacheURL in cacheFolders {
                 if Task.isCancelled { return foundItems }
+                let vals = try? cacheURL.resourceValues(forKeys: [.isSymbolicLinkKey, .contentModificationDateKey])
+                if vals?.isSymbolicLink == true { continue }
                 let size = FileSystemSizer.size(at: cacheURL)
                 if size > 5_000_000 {
-                    let modDate = (try? cacheURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                    let modDate = vals?.contentModificationDate
                     let lowerName = cacheURL.lastPathComponent.lowercased()
                     let isProtectedOrActive = protectedCacheNames.contains(lowerName)
                         || protectedCachePrefixes.contains(where: { lowerName.hasPrefix($0) })
@@ -319,9 +368,12 @@ public final class FileScannerService {
            ) {
             for logURL in logFolders {
                 if Task.isCancelled { return foundItems }
+                let vals = try? logURL.resourceValues(forKeys: [.isSymbolicLinkKey, .contentModificationDateKey])
+                if vals?.isSymbolicLink == true { continue }
                 let size = FileSystemSizer.size(at: logURL)
                 if size > 1_000_000 {
-                    let modDate = (try? logURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                    let modDate = vals?.contentModificationDate
+                    let isStale = modDate.map { $0 <= sevenDaysAgo } ?? false
                     let assessment = VitalityEngine.shared.assess(url: logURL, size: size, isDirectory: true)
                     let item = FileItem(
                         url: logURL,
@@ -331,15 +383,15 @@ public final class FileScannerService {
                         modificationDate: modDate,
                         category: .systemCache,
                         assessment: assessment,
-                        isSelected: true
+                        isSelected: isStale && assessment.level == .safeToDelete
                     )
                     foundItems[.systemCache, default: []].append(item)
                 }
             }
         }
 
-        // 4. Developer Build Artifacts across standard workspace directories
-        let devRoots = [
+        // 4. Developer Build Artifacts across standard workspace directories plus user-authorized folders
+        var devRoots = [
             home.appending(path: "Developer"),
             home.appending(path: "Development"),
             home.appending(path: "Projects"),
@@ -348,9 +400,13 @@ public final class FileScannerService {
             home.appending(path: "Desktop"),
             home.appending(path: "Documents")
         ]
+        var seenRoots = Set(devRoots.map(\.path))
+        for custom in extraRoots where seenRoots.insert(custom.path).inserted {
+            devRoots.append(custom)
+        }
         for root in devRoots where FileManager.default.fileExists(atPath: root.path) {
             if Task.isCancelled { return foundItems }
-            scanDevCachesRecursively(at: root, maxDepth: 4, depth: 0, results: &foundItems)
+            scanDevCachesRecursively(at: root, maxDepth: 4, depth: 0, staleCutoff: sevenDaysAgo, results: &foundItems)
         }
 
         // 5. Large Downloads
@@ -396,6 +452,8 @@ public final class FileScannerService {
            ) {
             for folder in folders {
                 if Task.isCancelled { return foundItems }
+                let fVals = try? folder.resourceValues(forKeys: [.isSymbolicLinkKey])
+                if fVals?.isSymbolicLink == true { continue }
                 let name = folder.lastPathComponent
                 if VitalityEngine.isSupportFolderProtectedOrInstalled(name, installedNames: installedNames) {
                     continue
@@ -428,6 +486,7 @@ public final class FileScannerService {
         at url: URL,
         maxDepth: Int,
         depth: Int,
+        staleCutoff: Date,
         results: inout [JunkCategory: [FileItem]]
     ) {
         guard depth <= maxDepth, !Task.isCancelled else { return }
@@ -450,21 +509,23 @@ public final class FileScannerService {
                 let size = FileSystemSizer.size(at: item)
                 if size > 500_000 {
                     let displayName = "\(url.lastPathComponent)/\(name)"
+                    let modDate = values?.contentModificationDate
+                    let isStale = modDate.map { $0 <= staleCutoff } ?? false
                     let assessment = VitalityEngine.shared.assess(url: item, size: size, isDirectory: true)
                     let fileItem = FileItem(
                         url: item,
                         name: displayName,
                         size: size,
                         isDirectory: true,
-                        modificationDate: values?.contentModificationDate,
+                        modificationDate: modDate,
                         category: .devArtifacts,
                         assessment: assessment,
-                        isSelected: true
+                        isSelected: isStale && assessment.level == .safeToDelete
                     )
                     results[.devArtifacts, default: []].append(fileItem)
                 }
             } else if values?.isDirectory == true && !name.hasPrefix(".") && name != "Library" {
-                scanDevCachesRecursively(at: item, maxDepth: maxDepth, depth: depth + 1, results: &results)
+                scanDevCachesRecursively(at: item, maxDepth: maxDepth, depth: depth + 1, staleCutoff: staleCutoff, results: &results)
             }
         }
     }

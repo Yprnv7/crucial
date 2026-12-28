@@ -91,7 +91,7 @@ public struct StartupManagerView: View {
             titleVisibility: .visible
         ) {
             if let target = itemPendingTrash {
-                Button("Move \(target.label).plist to Trash", role: .destructive) {
+                Button("Move \(target.plistURL.lastPathComponent) to Trash", role: .destructive) {
                     startup.trashItem(target)
                     itemPendingTrash = nil
                 }

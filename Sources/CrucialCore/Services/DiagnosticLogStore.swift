@@ -11,6 +11,7 @@ public final class DiagnosticLogStore {
 
     private static let maxEntries = 100
     private static let logger = Logger(subsystem: "com.crucial.cleaner", category: "Diagnostics")
+    private static let isoFormatter = ISO8601DateFormatter()
 
     public struct Entry: Identifiable, Sendable, Equatable {
         public let id: UUID
@@ -65,11 +66,15 @@ public final class DiagnosticLogStore {
     public func exportText() -> String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
-        let formatter = ISO8601DateFormatter()
+        #if arch(arm64)
+        let arch = "arm64"
+        #else
+        let arch = "x86_64"
+        #endif
 
         var lines: [String] = [
             "Crucial Local Diagnostic Report",
-            "App Version: \(version)",
+            "App Version: \(version) (\(arch))",
             "macOS: \(osVersion)",
             "Network Telemetry: Disabled (100% offline)",
             "Recorded Events: \(entries.count)"
@@ -80,7 +85,7 @@ public final class DiagnosticLogStore {
         } else {
             lines.append("")
             for entry in entries.prefix(50) {
-                lines.append("[\(formatter.string(from: entry.timestamp))] [\(entry.level.uppercased())] [\(entry.category)] \(entry.message)")
+                lines.append("[\(Self.isoFormatter.string(from: entry.timestamp))] [\(entry.level.uppercased())] [\(entry.category)] \(entry.message)")
             }
         }
         return lines.joined(separator: "\n")

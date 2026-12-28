@@ -11,10 +11,13 @@ public final class CPUMonitorService {
     public var memoryMB: Double = 0.0
 
     private var monitorTask: Task<Void, Never>?
+    private var activeSubscribers: Int = 0
 
     private init() {}
 
+    /// Reference-counted so closing the MenuBarExtra popover does not halt monitoring in the main window.
     public func startMonitoring() {
+        activeSubscribers += 1
         guard monitorTask == nil else { return }
         refreshMetrics()
         monitorTask = Task { [weak self] in
@@ -27,8 +30,11 @@ public final class CPUMonitorService {
     }
 
     public func stopMonitoring() {
-        monitorTask?.cancel()
-        monitorTask = nil
+        activeSubscribers = max(0, activeSubscribers - 1)
+        if activeSubscribers == 0 {
+            monitorTask?.cancel()
+            monitorTask = nil
+        }
     }
 
     public func refreshMetrics() {
@@ -70,7 +76,7 @@ public final class CPUMonitorService {
 
     public static func readProcessMemoryMB() -> Double {
         var taskInfo = mach_task_basic_info()
-        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / 4)
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<integer_t>.size)
         let kr = withUnsafeMutablePointer(to: &taskInfo) {
             $0.withMemoryRebound(to: integer_t.self, capacity: 1) {
                 task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)

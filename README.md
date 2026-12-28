@@ -33,7 +33,7 @@ Crucial is split into a testable core library and a macOS application target:
 # Compile debug binary (CrucialCore + Crucial executable)
 swift build
 
-# Build 3.7 MB release binary and package build/Crucial.app
+# Build release binary and package build/Crucial.app (set CODESIGN_IDENTITY to sign with a Developer ID cert)
 ./scripts/build_app.sh
 
 # Package Apple Silicon DMG into dist/

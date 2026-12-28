@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$DIR"
+SIGN_ID="${CODESIGN_IDENTITY:--}"
 
 echo "==> Building Crucial in release mode..."
 swift build -c release
@@ -113,14 +114,29 @@ echo "==> Stripping quarantine attributes & code-signing Crucial.app..."
 xattr -cr "$APP_DIR" || true
 # Sign bundled dylibs and helper binaries inside-out before signing the outer app bundle
 if [ -d "$RESOURCES_DIR/bin" ]; then
-    find "$RESOURCES_DIR/bin" -maxdepth 1 -type f \( -name "*.dylib" -o -name "llama-cli" \) -exec codesign --force --sign - {} \;
+    if [ "$SIGN_ID" = "-" ]; then
+        find "$RESOURCES_DIR/bin" -maxdepth 1 -type f \( -name "*.dylib" -o -name "llama-cli" \) -exec codesign --force --sign - {} \;
+    else
+        find "$RESOURCES_DIR/bin" -maxdepth 1 -type f \( -name "*.dylib" -o -name "llama-cli" \) -exec codesign --force --options runtime --timestamp --sign "$SIGN_ID" {} \;
+    fi
 fi
-codesign --force --sign - "$APP_DIR"
+if [ "$SIGN_ID" = "-" ]; then
+    codesign --force --sign - "$APP_DIR"
+else
+    codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP_DIR"
+fi
 codesign --verify --deep --strict "$APP_DIR"
 
 echo "==> Done! App bundle created at: $APP_DIR"
 if [ -w "/Applications" ]; then
     echo "==> Installing to /Applications/Crucial.app..."
+    pkill -x Crucial 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        if ! pgrep -x Crucial >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.2
+    done
     rm -rf "/Applications/$APP_NAME"
     ditto "$APP_DIR" "/Applications/$APP_NAME"
     xattr -cr "/Applications/$APP_NAME" || true

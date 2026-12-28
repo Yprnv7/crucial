@@ -167,12 +167,19 @@ final class SafetyAndDiagnosticTests: XCTestCase {
     }
 
     func testProtectedPathUsesSegmentBoundaries() {
+        let home = URL.homeDirectory.path
         XCTAssertTrue(SafetyTrashService.isProtectedPath("/"))
         XCTAssertTrue(SafetyTrashService.isProtectedPath("/bin"))
         XCTAssertTrue(SafetyTrashService.isProtectedPath("/bin/sh"))
         XCTAssertTrue(SafetyTrashService.isProtectedPath("/System/Library"))
+        XCTAssertTrue(SafetyTrashService.isProtectedPath("/Applications"))
+        XCTAssertTrue(SafetyTrashService.isProtectedPath("/Applications/Utilities"))
+        XCTAssertTrue(SafetyTrashService.isProtectedPath("\(home)/.ssh/id_ed25519"))
+        XCTAssertTrue(SafetyTrashService.isProtectedPath("\(home)/Documents"))
+        XCTAssertTrue(SafetyTrashService.isProtectedPath("\(home)/Library/Keychains"))
+        XCTAssertFalse(SafetyTrashService.isProtectedPath("/Applications/Sample.app"))
         XCTAssertFalse(SafetyTrashService.isProtectedPath("/binary_export"))
-        XCTAssertFalse(SafetyTrashService.isProtectedPath("/Users/demo/Downloads/file.zip"))
+        XCTAssertFalse(SafetyTrashService.isProtectedPath("\(home)/Downloads/file.zip"))
     }
 
     func testSupportFolderProtectionExcludesVendorsAndSystemDirs() {
@@ -181,7 +188,46 @@ final class SafetyAndDiagnosticTests: XCTestCase {
         XCTAssertTrue(VitalityEngine.isSupportFolderProtectedOrInstalled("astryx", installedNames: []))
         XCTAssertTrue(VitalityEngine.isSupportFolderProtectedOrInstalled("com.apple.spotlight", installedNames: []))
         XCTAssertTrue(VitalityEngine.isSupportFolderProtectedOrInstalled("MyApp", installedNames: ["myapp"]))
+        XCTAssertFalse(VitalityEngine.isSupportFolderProtectedOrInstalled("PineappleNotes", installedNames: ["myapp"]))
         XCTAssertFalse(VitalityEngine.isSupportFolderProtectedOrInstalled("SomeRemovedOldApp", installedNames: ["myapp"]))
+    }
+
+    func testVitalityProtectsSensitiveHomePathsAndExtractsCacheFolder() {
+        let home = URL.homeDirectory
+        let sshKey = VitalityEngine.shared.assess(url: home.appending(path: ".ssh/id_rsa"), size: 100, isDirectory: false)
+        XCTAssertEqual(sshKey.level, .vital)
+
+        let keychain = VitalityEngine.shared.assess(url: home.appending(path: "Library/Keychains/login.keychain-db"), size: 100, isDirectory: false)
+        XCTAssertEqual(keychain.level, .vital)
+
+        let appsPrefixSibling = VitalityEngine.shared.assess(url: URL(filePath: "/ApplicationsFoo/file.txt"), size: 100, isDirectory: false)
+        XCTAssertNotEqual(appsPrefixSibling.level, .vital)
+
+        let cache = VitalityEngine.shared.assess(url: home.appending(path: "Library/Caches/com.example.Demo"), size: 1024, isDirectory: true)
+        XCTAssertTrue(cache.summary.contains("com.example.Demo"))
+    }
+
+    func testMdfindPredicateEscapesFlagsAndQuotes() {
+        let pred = SystemFileSearchService.mdfindPredicate(for: "-rf 'foo'*?")
+        XCTAssertEqual(pred, "kMDItemFSName == '*-rf \\'foo\\'*'cd")
+        XCTAssertTrue(pred.hasPrefix("kMDItemFSName"))
+    }
+
+    func testDuplicateDetectorSkipsUnreadableMissingFiles() {
+        let missingA = FileItem(url: URL(filePath: "/tmp/crucial-missing-a-\(UUID().uuidString).bin"), size: 200_000, isDirectory: false, assessment: .standardSafe)
+        let missingB = FileItem(url: URL(filePath: "/tmp/crucial-missing-b-\(UUID().uuidString).bin"), size: 200_000, isDirectory: false, assessment: .standardSafe)
+        let (groups, wasted) = DuplicateFinderService.detectDuplicates(in: [missingA, missingB])
+        XCTAssertTrue(groups.isEmpty)
+        XCTAssertEqual(wasted, 0)
+    }
+
+    func testLocalLLMReadinessAndCPUMonitorRefCounting() async {
+        _ = await LocalLLMService.shared.ensureModelReady()
+        CPUMonitorService.shared.startMonitoring()
+        CPUMonitorService.shared.startMonitoring()
+        CPUMonitorService.shared.stopMonitoring()
+        CPUMonitorService.shared.stopMonitoring()
+        XCTAssertGreaterThan(CPUMonitorService.readProcessMemoryMB(), 0.0)
     }
 
     func testCPUMonitorReturnsBoundedValues() {
@@ -285,7 +331,13 @@ final class SafetyAndDiagnosticTests: XCTestCase {
 }
 
 final class OfflineDiagnosticEvalTests: XCTestCase {
-    func testCuratedPathSafetyEval() {
+    func testCuratedPathSafetyEval() throws {
+        let tmpRust = FileManager.default.temporaryDirectory
+            .appending(path: "crucial-rust-eval-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpRust, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRust) }
+        try Data("[package]\nname = \"demo\"\n".utf8).write(to: tmpRust.appending(path: "Cargo.toml"))
+
         struct EvalCase {
             let path: String
             let isDirectory: Bool
@@ -299,7 +351,7 @@ final class OfflineDiagnosticEvalTests: XCTestCase {
             EvalCase(path: URL.homeDirectory.appending(path: "Desktop/notes.swift").path, isDirectory: false, expected: .vital),
             EvalCase(path: "/tmp/web-app/node_modules", isDirectory: true, expected: .safeToDelete),
             EvalCase(path: "/Users/demo/Library/Developer/Xcode/DerivedData/MyApp-abc", isDirectory: true, expected: .safeToDelete),
-            EvalCase(path: "/tmp/rust-crate/target", isDirectory: true, expected: .safeToDelete)
+            EvalCase(path: tmpRust.appending(path: "target").path, isDirectory: true, expected: .safeToDelete)
         ]
 
         var vitalPassed = 0

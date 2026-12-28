@@ -20,5 +20,7 @@ jobs:
       - name: Run Crucial Test Suite
         run: swift test -v
 
-      - name: Validate docs assets and SEO smoke checks
-        run: bash scripts/smoke_test.sh
+      - name: Smoke-build app bundle and validate docs and assets
+        run: |
+          bash scripts/build_app.sh
+          bash scripts/smoke_test.sh --app build/Crucial.app

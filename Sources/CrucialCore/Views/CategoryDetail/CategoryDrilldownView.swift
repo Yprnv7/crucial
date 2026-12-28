@@ -11,6 +11,7 @@ public struct CategoryDrilldownView: View {
     @State private var selectedItemID: FileItem.ID?
     @State private var showCleanDialog = false
     @State private var filterText = ""
+    @State private var lastCleanNotice: String?
 
     public init(category: JunkCategory) {
         self.category = category
@@ -21,8 +22,7 @@ public struct CategoryDrilldownView: View {
     }
 
     private var filteredItems: [FileItem] {
-        let query = navigation.activeSearchQuery.isEmpty ? filterText : navigation.activeSearchQuery
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return allCategoryItems }
         return allCategoryItems.filter {
             $0.name.localizedStandardContains(trimmed) || $0.displayPath.localizedStandardContains(trimmed)
@@ -47,6 +47,24 @@ public struct CategoryDrilldownView: View {
             )
 
             Divider()
+
+            if let lastCleanNotice {
+                HStack(spacing: CrucialSpacing.sm) {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(CrucialTheme.accentInk)
+                    Text(lastCleanNotice)
+                        .font(.caption)
+                        .foregroundStyle(CrucialTheme.textPrimary)
+                    Spacer()
+                    Button("Dismiss") { self.lastCleanNotice = nil }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(CrucialTheme.textSecondary)
+                }
+                .padding(.horizontal, CrucialSpacing.lg)
+                .padding(.vertical, CrucialSpacing.sm)
+                .background(CrucialTheme.card)
+                Divider()
+            }
 
             if allCategoryItems.isEmpty {
                 ContentUnavailableView {
@@ -116,10 +134,18 @@ public struct CategoryDrilldownView: View {
                 "Move \(selection.count) Items (\(ByteCountFormatter.string(fromByteCount: selection.bytes, countStyle: .file))) to Trash",
                 role: .destructive
             ) {
-                _ = scanner.cleanSelected(in: category)
-                if let currentID = selectedItemID,
-                   !allCategoryItems.contains(where: { $0.id == currentID }) {
-                    selectedItemID = allCategoryItems.first?.id
+                Task {
+                    let result = await scanner.cleanSelectedAsync(in: category)
+                    let freed = ByteCountFormatter.string(fromByteCount: result.bytesFreed, countStyle: .file)
+                    if result.failed > 0 {
+                        lastCleanNotice = "Moved \(result.succeeded) items (\(freed)) to Trash. \(result.failed) protected or locked items were skipped."
+                    } else {
+                        lastCleanNotice = "Moved \(result.succeeded) items (\(freed)) to Trash."
+                    }
+                    if let currentID = selectedItemID,
+                       !allCategoryItems.contains(where: { $0.id == currentID }) {
+                        selectedItemID = allCategoryItems.first?.id
+                    }
                 }
             }
             Button("Cancel", role: .cancel) {}

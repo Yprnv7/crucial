@@ -17,27 +17,116 @@ public final class DuplicateFinderService {
     public var totalWastedBytes: Int64 = 0
     public var lastErrorMessage: String?
 
-    private var activeTask: Task<Void, Never>?
+    private var activeTask: Task<([DuplicateGroup], Int64), Never>?
 
     private init() {}
+
+    public func cancelScan() {
+        activeTask?.cancel()
+        activeTask = nil
+        isScanning = false
+        progressMessage = "Scan cancelled."
+    }
+
+    public func scanHomeMediaAndItems(extraItems: [FileItem]) async {
+        let home = URL.homeDirectory
+        let mediaDirs = [
+            home.appending(path: "Desktop"),
+            home.appending(path: "Documents"),
+            home.appending(path: "Downloads"),
+            home.appending(path: "Pictures"),
+            home.appending(path: "Movies"),
+            home.appending(path: "Music")
+        ]
+
+        activeTask?.cancel()
+        isScanning = true
+        lastErrorMessage = nil
+        duplicateGroups = []
+        totalWastedBytes = 0
+        progressMessage = "Collecting candidate files from Home folders and scan results..."
+
+        let gathered = await Task.detached(priority: .utility) { () -> [FileItem] in
+            Self.collectCandidateFiles(mediaDirs: mediaDirs, extraItems: extraItems)
+        }.value
+
+        guard !Task.isCancelled else {
+            isScanning = false
+            return
+        }
+        await scanForDuplicates(in: gathered)
+    }
+
+    private nonisolated static func collectCandidateFiles(mediaDirs: [URL], extraItems: [FileItem]) -> [FileItem] {
+        var seen = Set<String>()
+        var combined: [FileItem] = []
+        for item in extraItems where !item.isDirectory && item.size > 100_000 {
+            if seen.insert(item.path).inserted {
+                combined.append(item)
+            }
+        }
+        let keys: Set<URLResourceKey> = [
+            .isSymbolicLinkKey, .isDirectoryKey, .fileSizeKey,
+            .totalFileAllocatedSizeKey, .creationDateKey, .contentModificationDateKey
+        ]
+        for dir in mediaDirs {
+            if Task.isCancelled { break }
+            guard let enumerator = FileManager().enumerator(
+                at: dir,
+                includingPropertiesForKeys: Array(keys),
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            ) else { continue }
+            for case let url as URL in enumerator {
+                if Task.isCancelled { break }
+                guard let vals = try? url.resourceValues(forKeys: keys) else { continue }
+                if vals.isSymbolicLink == true {
+                    enumerator.skipDescendants()
+                    continue
+                }
+                if vals.isDirectory == true { continue }
+                let size = Int64(vals.fileSize ?? vals.totalFileAllocatedSize ?? 0)
+                guard size > 100_000, seen.insert(url.path).inserted else { continue }
+                let assessment = VitalityEngine.shared.assess(url: url, size: size, isDirectory: false)
+                combined.append(FileItem(
+                    url: url,
+                    size: size,
+                    isDirectory: false,
+                    creationDate: vals.creationDate,
+                    modificationDate: vals.contentModificationDate,
+                    category: .duplicates,
+                    assessment: assessment
+                ))
+            }
+        }
+        return combined
+    }
 
     public func scanForDuplicates(in items: [FileItem]) async {
         activeTask?.cancel()
         isScanning = true
         lastErrorMessage = nil
-        progressMessage = "Grouping candidate files by exact byte size..."
+        duplicateGroups = []
+        totalWastedBytes = 0
+        progressMessage = "Grouping \(items.count) candidate files by exact byte size..."
         let interval = Self.signposter.beginInterval("DuplicateScan")
 
-        let result = await Task.detached(priority: .utility) { () -> ([DuplicateGroup], Int64) in
+        let task = Task.detached(priority: .utility) { () -> ([DuplicateGroup], Int64) in
             Self.detectDuplicates(in: items)
-        }.value
+        }
+        activeTask = task
+        let result = await task.value
 
         Self.signposter.endInterval("DuplicateScan", interval)
+        activeTask = nil
+        guard !Task.isCancelled else {
+            isScanning = false
+            return
+        }
         duplicateGroups = result.0
         totalWastedBytes = result.1
         Self.logger.info("Duplicate scan finished: \(result.0.count) groups, \(result.1) bytes wasted")
         isScanning = false
-        progressMessage = ""
+        progressMessage = result.0.isEmpty ? "No duplicate files (> 100 KB) detected." : ""
     }
 
     /// Runs the 3-stage pipeline:
@@ -55,6 +144,7 @@ public final class DuplicateFinderService {
             // Stage 2: 4 KB header + tail fast pre-filter
             var preHashDict: [String: [FileItem]] = [:]
             for item in matchingSizeItems {
+                if Task.isCancelled { break }
                 if let preHash = computeHeaderTailHash(for: item.url, size: item.size) {
                     preHashDict[preHash, default: []].append(item)
                 }
@@ -62,16 +152,21 @@ public final class DuplicateFinderService {
 
             // Stage 3: Full SHA-256 cryptographic confirmation only on pre-filter matches
             for (_, preMatched) in preHashDict where preMatched.count > 1 {
+                if Task.isCancelled { break }
                 var fullHashDict: [String: [FileItem]] = [:]
                 for item in preMatched {
+                    if Task.isCancelled { break }
                     if let fullHash = computeFullSHA256(for: item.url) {
                         fullHashDict[fullHash, default: []].append(item)
                     }
                 }
 
                 for (hash, verifiedFiles) in fullHashDict where verifiedFiles.count > 1 {
-                    let sorted = verifiedFiles.sorted {
-                        ($0.creationDate ?? .distantPast) < ($1.creationDate ?? .distantPast)
+                    let sorted = verifiedFiles.sorted { a, b in
+                        let dateA = a.creationDate ?? a.modificationDate ?? .distantFuture
+                        let dateB = b.creationDate ?? b.modificationDate ?? .distantFuture
+                        if dateA != dateB { return dateA < dateB }
+                        return a.path < b.path
                     }
                     guard let original = sorted.first else { continue }
                     let duplicates = Array(sorted.dropFirst())
@@ -96,14 +191,22 @@ public final class DuplicateFinderService {
 
         let chunkLen = 4096
         var hasher = SHA256()
-        let head = (try? handle.read(upToCount: chunkLen)) ?? Data()
-        hasher.update(data: head)
+        do {
+            guard let head = try handle.read(upToCount: chunkLen), !head.isEmpty else {
+                return nil
+            }
+            hasher.update(data: head)
 
-        if size > Int64(chunkLen) {
-            let tailOffset = UInt64(max(0, size - Int64(chunkLen)))
-            try? handle.seek(toOffset: tailOffset)
-            let tail = (try? handle.read(upToCount: chunkLen)) ?? Data()
-            hasher.update(data: tail)
+            if size > Int64(chunkLen) {
+                let tailOffset = UInt64(max(0, size - Int64(chunkLen)))
+                try handle.seek(toOffset: tailOffset)
+                guard let tail = try handle.read(upToCount: chunkLen), !tail.isEmpty else {
+                    return nil
+                }
+                hasher.update(data: tail)
+            }
+        } catch {
+            return nil
         }
 
         let digest = hasher.finalize()
@@ -115,15 +218,37 @@ public final class DuplicateFinderService {
         defer { try? handle.close() }
 
         var hasher = SHA256()
+        var totalRead: Int64 = 0
+        var failed = false
         while autoreleasepool(invoking: {
-            let data = (try? handle.read(upToCount: 64 * 1024)) ?? Data()
-            if data.isEmpty { return false }
-            hasher.update(data: data)
-            return true
+            if Task.isCancelled {
+                failed = true
+                return false
+            }
+            do {
+                guard let data = try handle.read(upToCount: 64 * 1024), !data.isEmpty else {
+                    return false
+                }
+                hasher.update(data: data)
+                totalRead += Int64(data.count)
+                return true
+            } catch {
+                failed = true
+                return false
+            }
         }) {}
 
+        guard !failed, totalRead > 0 else { return nil }
         let digest = hasher.finalize()
         return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    public func removeTrashedURL(_ url: URL) {
+        for i in duplicateGroups.indices {
+            duplicateGroups[i].duplicates.removeAll { $0.url == url }
+        }
+        duplicateGroups.removeAll { $0.duplicates.isEmpty }
+        recalculateWastedBytes()
     }
 
     public func trashDuplicate(item: FileItem) {
@@ -142,26 +267,17 @@ public final class DuplicateFinderService {
         }
     }
 
-    public func trashAllDuplicates() {
-        var failures: [String] = []
-        var trashedIDs: Set<UUID> = []
-
-        for group in duplicateGroups {
-            for dup in group.duplicates {
-                do {
-                    try SafetyTrashService.shared.trash(item: dup)
-                    trashedIDs.insert(dup.id)
-                } catch {
-                    failures.append("\(dup.name): \(error.localizedDescription)")
-                }
-            }
-        }
+    public func trashAllDuplicates() async {
+        let extras = duplicateGroups.flatMap(\.duplicates)
+        let outcome = await SafetyTrashService.shared.trashBatchAsync(items: extras)
+        let trashedIDs = outcome.trashedIDs
 
         for i in duplicateGroups.indices {
             duplicateGroups[i].duplicates.removeAll { trashedIDs.contains($0.id) }
         }
         duplicateGroups.removeAll { $0.duplicates.isEmpty }
         recalculateWastedBytes()
+        let failures = SafetyTrashService.shared.lastBatchErrors
         lastErrorMessage = failures.isEmpty ? nil : failures.joined(separator: "\n")
         if !failures.isEmpty {
             Self.logger.error("Bulk duplicate trash had \(failures.count) failures")

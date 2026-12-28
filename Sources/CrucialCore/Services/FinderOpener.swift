@@ -18,11 +18,6 @@ public enum FinderOpener {
         }
 
         NSWorkspace.shared.activateFileViewerSelecting([url])
-
-        let finderApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")
-        for finder in finderApps {
-            finder.activate(options: [.activateAllWindows])
-        }
     }
 
     /// Reveals multiple items simultaneously in macOS Finder.
@@ -35,10 +30,5 @@ public enum FinderOpener {
         guard !urls.isEmpty else { return }
 
         NSWorkspace.shared.activateFileViewerSelecting(urls)
-
-        let finderApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")
-        for finder in finderApps {
-            finder.activate(options: [.activateAllWindows])
-        }
     }
 }

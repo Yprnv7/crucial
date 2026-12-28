@@ -29,8 +29,11 @@ public struct MainWindowView: View {
         .onSubmit(of: .search) {
             let trimmed = navigation.activeSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
+            navigation.activeSearchQuery = trimmed
             navigation.navigate(to: .fileFinder)
-            Task { _ = await fileSearch.search(query: trimmed) }
+            if fileSearch.lastQuery != trimmed {
+                Task { _ = await fileSearch.search(query: trimmed) }
+            }
         }
         .quickLookPreview($nav.quickLookURL)
         .toolbar {

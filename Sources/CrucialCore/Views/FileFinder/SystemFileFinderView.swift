@@ -28,6 +28,21 @@ public struct SystemFileFinderView: View {
 
             Divider()
 
+            if let warning = fileSearch.spotlightStatusWarning {
+                HStack(spacing: CrucialSpacing.sm) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(CrucialTheme.starOchre)
+                    Text(warning)
+                        .font(.caption)
+                        .foregroundStyle(CrucialTheme.textPrimary)
+                    Spacer()
+                }
+                .padding(.horizontal, CrucialSpacing.lg)
+                .padding(.vertical, CrucialSpacing.sm)
+                .background(CrucialTheme.card)
+                Divider()
+            }
+
             if fileSearch.isSearching {
                 VStack(spacing: CrucialSpacing.md) {
                     ProgressView()
@@ -52,7 +67,7 @@ public struct SystemFileFinderView: View {
             } else {
                 HSplitView {
                     List(filteredResults, selection: $selectedItemID) { item in
-                        CategoryItemRow(item: item) {}
+                        CategoryItemRow(item: item, showSelectionControl: false)
                             .tag(item.id)
                     }
                     .listStyle(.inset)
@@ -76,7 +91,9 @@ public struct SystemFileFinderView: View {
         .onAppear {
             if query.isEmpty && !navigation.activeSearchQuery.isEmpty {
                 query = navigation.activeSearchQuery
-                Task { _ = await fileSearch.search(query: query) }
+                if fileSearch.lastQuery != query && !fileSearch.isSearching {
+                    Task { _ = await fileSearch.search(query: query) }
+                }
             }
         }
     }

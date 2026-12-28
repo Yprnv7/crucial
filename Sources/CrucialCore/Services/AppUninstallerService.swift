@@ -150,7 +150,7 @@ public final class AppUninstallerService {
         }
     }
 
-    public func quitApplication(_ app: InstalledAppInfo) async -> Bool {
+    public func quitApplication(_ app: InstalledAppInfo, allowForceQuit: Bool = false) async -> Bool {
         isQuittingApp = true
         defer { isQuittingApp = false }
 
@@ -166,18 +166,20 @@ public final class AppUninstallerService {
             running.terminate()
         }
 
-        for _ in 0..<20 {
-            try? await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<25 {
+            try? await Task.sleep(for: .milliseconds(120))
             if !isApplicationRunning(bundleID: app.bundleIdentifier, bundleURL: app.bundleURL) {
                 updateAppRunningStatus(appID: app.id, isRunning: false)
                 return true
             }
         }
 
-        for running in runningInstances {
-            running.forceTerminate()
+        if allowForceQuit {
+            for running in runningInstances {
+                running.forceTerminate()
+            }
+            try? await Task.sleep(for: .milliseconds(250))
         }
-        try? await Task.sleep(for: .milliseconds(200))
 
         let finalRunning = isApplicationRunning(bundleID: app.bundleIdentifier, bundleURL: app.bundleURL)
         updateAppRunningStatus(appID: app.id, isRunning: finalRunning)
@@ -270,24 +272,26 @@ public final class AppUninstallerService {
         let compactName = trimmedName.replacing(" ", with: "")
         let trimmedID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        var tokens: [String] = []
-        if trimmedName.count >= 3 { tokens.append(trimmedName) }
-        if compactName.count >= 3 && compactName != trimmedName { tokens.append(compactName) }
-        if trimmedID.count >= 4 { tokens.append(trimmedID) }
-
+        // Prefer exact bundle-ID matches and strictly delimited app-name matches so generic words
+        // (such as "Google" or "Studio") never sweep in unrelated apps' folders.
         for target in searchTargets {
             guard let contents = try? fm.contentsOfDirectory(at: target.base, includingPropertiesForKeys: nil) else { continue }
             for itemURL in contents {
                 let itemName = itemURL.lastPathComponent.lowercased()
-                let matches = tokens.contains { token in
-                    itemName == token ||
-                    itemName.hasPrefix(token + ".") ||
-                    itemName.hasPrefix(token + "-") ||
-                    itemName.hasPrefix(token + "_") ||
-                    itemName.hasSuffix("." + token) ||
-                    (token.count >= 4 && (itemName.contains("." + token) || itemName.contains(token + "."))) ||
-                    (token.count >= 6 && itemName.contains(token))
-                }
+                let matchesID = trimmedID.count >= 5 && (
+                    itemName == trimmedID ||
+                    itemName.hasPrefix(trimmedID + ".") ||
+                    itemName.hasPrefix(trimmedID + "-") ||
+                    itemName.hasPrefix(trimmedID + "_") ||
+                    itemName.hasSuffix("." + trimmedID)
+                )
+                let matchesName = trimmedName.count >= 4 && (
+                    itemName == trimmedName ||
+                    itemName == compactName ||
+                    itemName == "\(trimmedName).plist" ||
+                    itemName == "\(compactName).plist"
+                )
+                let matches = matchesID || matchesName
 
                 if matches {
                     let size = FileSystemSizer.size(at: itemURL)
@@ -308,7 +312,8 @@ public final class AppUninstallerService {
         return items
     }
 
-    public func uninstallApp(_ app: InstalledAppInfo) async -> UninstallResult {
+    public func uninstallApp(_ inputApp: InstalledAppInfo) async -> UninstallResult {
+        let app = installedApps.first(where: { $0.id == inputApp.id }) ?? inputApp
         if app.isSystemProtected {
             let res = UninstallResult(
                 appName: app.name,
@@ -322,14 +327,14 @@ public final class AppUninstallerService {
         }
 
         if isApplicationRunning(bundleID: app.bundleIdentifier, bundleURL: app.bundleURL) {
-            let quitSuccess = await quitApplication(app)
+            let quitSuccess = await quitApplication(app, allowForceQuit: false)
             if !quitSuccess {
                 let res = UninstallResult(
                     appName: app.name,
                     succeeded: false,
                     bytesFreed: 0,
                     itemsTrashed: 0,
-                    errorMessage: "\(app.name) is active. Quit it before moving files to Trash."
+                    errorMessage: "\(app.name) is still running. Save your work and quit it before moving files to Trash."
                 )
                 lastResult = res
                 return res
@@ -343,7 +348,7 @@ public final class AppUninstallerService {
 
         for residue in app.residueItems where residue.isChecked {
             do {
-                try await SafetyTrashService.shared.recycleURLSafely(residue.url)
+                try await SafetyTrashService.shared.recycleURLSafely(residue.url, knownSize: residue.size)
                 totalFreed += residue.size
                 itemsCount += 1
                 trashedResidueIDs.insert(residue.id)
@@ -355,7 +360,7 @@ public final class AppUninstallerService {
         var bundleTrashed = false
         if app.isBundleSelected {
             do {
-                try await SafetyTrashService.shared.recycleURLSafely(app.bundleURL)
+                try await SafetyTrashService.shared.recycleURLSafely(app.bundleURL, knownSize: app.appSize)
                 totalFreed += app.appSize
                 itemsCount += 1
                 bundleTrashed = true

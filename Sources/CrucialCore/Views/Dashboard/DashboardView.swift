@@ -80,12 +80,14 @@ public struct DashboardView: View {
                 "Move \(selection.count) Items (\(ByteCountFormatter.string(fromByteCount: selection.bytes, countStyle: .file))) to Trash",
                 role: .destructive
             ) {
-                let result = scanner.cleanSelected()
-                let freedText = ByteCountFormatter.string(fromByteCount: result.bytesFreed, countStyle: .file)
-                if result.failed > 0 {
-                    lastCleanSummary = "Moved \(result.succeeded) items (\(freedText)) to Trash. \(result.failed) protected or locked items were skipped."
-                } else {
-                    lastCleanSummary = "Moved \(result.succeeded) items (\(freedText)) to Trash safely."
+                Task {
+                    let result = await scanner.cleanSelectedAsync()
+                    let freedText = ByteCountFormatter.string(fromByteCount: result.bytesFreed, countStyle: .file)
+                    if result.failed > 0 {
+                        lastCleanSummary = "Moved \(result.succeeded) items (\(freedText)) to Trash. \(result.failed) protected or locked items were skipped."
+                    } else {
+                        lastCleanSummary = "Moved \(result.succeeded) items (\(freedText)) to Trash safely."
+                    }
                 }
             }
             Button("Cancel", role: .cancel) {}

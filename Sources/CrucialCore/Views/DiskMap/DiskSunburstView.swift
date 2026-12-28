@@ -65,7 +65,11 @@ public struct DiskSunburstView: View {
 
     private var hardwareSummaryCard: some View {
         let hw = scanner.hardwareInfo
-        return HStack(spacing: CrucialSpacing.xl) {
+        return LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 150), spacing: CrucialSpacing.lg, alignment: .leading)],
+            alignment: .leading,
+            spacing: CrucialSpacing.md
+        ) {
             VitalStatColumn(title: "Volume", value: hw.volumeName, detail: hw.fileSystem)
             VitalStatColumn(title: "Media", value: hw.isSolidState ? "Solid State (SSD)" : "Rotational Drive", detail: "SMART: \(hw.smartStatus)")
             VitalStatColumn(title: "Applications", value: ByteCountFormatter.string(fromByteCount: hw.applicationsBytes, countStyle: .file), detail: "/Applications")
@@ -100,6 +104,8 @@ public struct DiskSunburstView: View {
                         .foregroundStyle(sector.color)
                         .opacity(selectedSectorID == nil || selectedSectorID == sector.id ? 1.0 : 0.45)
                         .cornerRadius(4)
+                        .accessibilityLabel(sector.name)
+                        .accessibilityValue("\(ByteCountFormatter.string(fromByteCount: sector.size, countStyle: .file)), \(Int(sector.percentage.rounded())) percent")
                     }
                     .frame(height: 260)
 
@@ -168,11 +174,11 @@ public struct DiskSunburstView: View {
 
         let raw: [(String, Int64, Color, String, String, CrucialNavSection?)] = [
             ("Applications", apps, CrucialTheme.cobalt, "square.stack.3d.up", "Bundles in /Applications", .uninstaller),
-            ("User Media & Documents", media, CrucialTheme.glacierCyan, "person.crop.rectangle", "Desktop, Documents, Downloads, Pictures, Movies", .fileFinder),
+            ("User Media & Documents", media, CrucialTheme.glacierCyan, "person.crop.rectangle", "Desktop, Documents, Downloads, Pictures, Movies, Music", .fileFinder),
             ("Developer Build Caches", dev, CrucialTheme.accent, "hammer", "Xcode DerivedData, node_modules, target, and .venv", .category(.devArtifacts)),
             ("System & User Caches", caches, CrucialTheme.starOchre, "internaldrive", "Application caches and diagnostic logs", .category(.systemCache)),
             ("macOS System & Other Data", systemAndOther, CrucialTheme.slateBlue, "macstudio", "APFS system snapshot, frameworks, and container volumes", nil),
-            ("Free Space", free, CrucialTheme.border, "checkmark.circle", "Immediately available capacity", nil)
+            ("Free Space", free, CrucialTheme.textTertiary.opacity(0.65), "checkmark.circle", "Immediately available capacity", nil)
         ]
 
         return raw.filter { $0.1 > 0 }.map { entry in

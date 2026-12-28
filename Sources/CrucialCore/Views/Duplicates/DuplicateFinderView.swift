@@ -46,10 +46,14 @@ public struct DuplicateFinderView: View {
                 ContentUnavailableView {
                     Label("No Duplicate Groups", systemImage: "doc.on.doc")
                 } description: {
-                    Text(duplicates.progressMessage)
+                    Text(
+                        duplicates.progressMessage.isEmpty
+                            ? "Scan Home folders (Desktop, Documents, Downloads, Pictures, Movies, Music) and detected scan results for exact SHA-256 duplicates."
+                            : duplicates.progressMessage
+                    )
                 } actions: {
                     Button("Scan for Duplicates") {
-                        Task { await duplicates.scanForDuplicates(in: candidateItems) }
+                        Task { await duplicates.scanHomeMediaAndItems(extraItems: candidateItems) }
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -76,7 +80,7 @@ public struct DuplicateFinderView: View {
         ) {
             let wasted = ByteCountFormatter.string(fromByteCount: duplicates.totalWastedBytes, countStyle: .file)
             Button("Trash Duplicates (\(wasted))", role: .destructive) {
-                duplicates.trashAllDuplicates()
+                Task { await duplicates.trashAllDuplicates() }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -103,11 +107,14 @@ public struct DuplicateFinderView: View {
 
             Spacer()
 
-            Button("Scan") {
-                Task { await duplicates.scanForDuplicates(in: candidateItems) }
+            Button(duplicates.isScanning ? "Cancel" : "Scan") {
+                if duplicates.isScanning {
+                    duplicates.cancelScan()
+                } else {
+                    Task { await duplicates.scanHomeMediaAndItems(extraItems: candidateItems) }
+                }
             }
             .buttonStyle(.bordered)
-            .disabled(duplicates.isScanning)
 
             if !duplicates.duplicateGroups.isEmpty {
                 Button("Trash All Extras", role: .destructive) {

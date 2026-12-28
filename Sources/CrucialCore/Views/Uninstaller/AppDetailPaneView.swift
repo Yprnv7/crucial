@@ -67,7 +67,11 @@ public struct AppDetailPaneView: View {
                     }
                 }
 
-                Text("\(app.bundleIdentifier)  |  Version \(app.version)")
+                Text(
+                    app.bundleIdentifier.isEmpty
+                        ? "Version \(app.version)"
+                        : "\(app.bundleIdentifier)  |  Version \(app.version)"
+                )
                     .font(.caption)
                     .foregroundStyle(CrucialTheme.textSecondary)
             }
@@ -76,7 +80,7 @@ public struct AppDetailPaneView: View {
 
             if app.isRunning && !app.isSystemProtected {
                 Button {
-                    Task { _ = await uninstaller.quitApplication(app) }
+                    Task { _ = await uninstaller.quitApplication(app, allowForceQuit: false) }
                 } label: {
                     if uninstaller.isQuittingApp {
                         ProgressView().controlSize(.small)
