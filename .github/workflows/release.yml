@@ -1,0 +1,58 @@
+name: Signed Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attest (e.g. v1.0.1)"
+        required: true
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions: read-all
+
+jobs:
+  release:
+    runs-on: macos-15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build Crucial release bundle
+        run: bash scripts/build_app.sh
+
+      - name: Run smoke checks
+        run: bash scripts/smoke_test.sh --app build/Crucial.app
+
+      - name: Package DMG and checksum
+        id: pkg
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "${{ inputs.tag }}" ]; then TAG="${{ inputs.tag }}"; fi
+          bash scripts/package_dmg.sh
+          DMG="dist/Crucial-1.0.0-arm64.dmg"
+          OUT="dist/Crucial-${TAG#v}-arm64.dmg"
+          if [ "$DMG" != "$OUT" ] && [ -f "$DMG" ]; then mv "$DMG" "$OUT"; fi
+          shasum -a 256 "$OUT" > "${OUT}.sha256"
+          echo "dmg_path=$OUT" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance (SLSA)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.pkg.outputs.dmg_path }}
+
+      - name: Upload Release Assets
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag }}
+          files: |
+            ${{ steps.pkg.outputs.dmg_path }}
+            ${{ steps.pkg.outputs.dmg_path }}.sha256
+          generate_release_notes: true

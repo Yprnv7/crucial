@@ -65,8 +65,11 @@ final class FileSystemUtilityTests: XCTestCase {
             withDestinationURL: URL(filePath: "/System")
         )
 
+        let values = try realFile.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey])
+        let expected = Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0)
         let measured = FileSystemSizer.size(at: root)
-        XCTAssertEqual(measured, 2048)
+        XCTAssertGreaterThanOrEqual(expected, 2048)
+        XCTAssertEqual(measured, expected)
     }
 }
 
